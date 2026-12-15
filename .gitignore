@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Frontend & desktop build outputs
+dist/
+build_pyi/
+release/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
