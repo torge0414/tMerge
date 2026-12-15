@@ -11,6 +11,7 @@ import {
 } from '../src/lib/excelEngine.ts';
 import { remapFormula } from '../src/lib/references.ts';
 import { createReviewIndex, matchesSearch } from '../src/lib/review.ts';
+import { createSvnBlameResolver, SVN_HISTORY_LIMIT } from '../src/lib/svnBlame.ts';
 
 function book(rows: unknown[][], name = 'Data') {
   const wb = XLSX.utils.book_new();
@@ -420,4 +421,159 @@ function compare(a: ReturnType<typeof book>, b: ReturnType<typeof book>) {
   assert.equal(diff.stats.onlyACols, 1);
   assert.equal(diff.stats.addedBCols, 1);
 }
-console.log('Regression tests, review navigation, search, cell comments and 32 mirrored A/B exports passed.');
+{
+  // SVN blame resolver: gallop + binary search up to 100 commits, header rename tracking, local uncommitted edits.
+  const makeBuf = (rows: unknown[][], headerComment?: string) => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    if (headerComment) ws.C1.c = [{ a: 'Torge', t: headerComment }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Data');
+    return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  };
+
+  // Build 100 committed revisions (r100 down to r1) + uncommitted local working copy
+  const revisions = Array.from({ length: SVN_HISTORY_LIMIT }, (_, idx) => {
+    const rev = 100 - idx;
+    return {
+      revision: rev,
+      author: rev % 2 === 0 ? 'alice' : 'bob',
+      date: `2026-12-01T10:00:00Z`,
+      message: `commit r${rev}`,
+    };
+  });
+
+  const bufForRev = (rev: number | 'BASE') => {
+    const r = rev === 'BASE' ? 100 : rev;
+    const headerC = r >= 70 ? '攻击声音强度' : '射击声音强度';
+    const v1001 = r >= 98 ? 88 : 50; // changed at r98
+    const v1002 = r >= 42 ? 200 : 100; // changed at r42
+    const v1003 = 999; // unchanged across all 100 commits
+    const v1004 = 10; // locally modified in working copy to 20
+    const note = r >= 95 ? '新批注' : '旧批注';
+    return makeBuf(
+      [
+        ['枪支id', '名称', headerC],
+        ['id', 'name', 'shoot_sound_intensity'],
+        [1001, 'AK', v1001],
+        [1002, 'M4', v1002],
+        [1003, 'MP5', v1003],
+        [1004, 'AWP', v1004],
+      ],
+      note
+    );
+  };
+
+  const wcBuf = makeBuf(
+    [
+      ['枪支id', '名称', '攻击声音强度'],
+      ['id', 'name', 'shoot_sound_intensity'],
+      [1001, 'AK', 88],
+      [1002, 'M4', 200],
+      [1003, 'MP5', 999],
+      [1004, 'AWP', 20], // uncommitted edit!
+    ],
+    '新批注'
+  );
+  const wcWb = parseExcelBuffer(wcBuf, 'weapon.xlsx');
+  let fetchCount = 0;
+  const resolver = createSvnBlameResolver(
+    {
+      available: true,
+      filePath: 'C:\\wc\\weapon.xlsx',
+      baseRevision: 100,
+      lastChangedRevision: 100,
+      locallyModified: true,
+      limit: SVN_HISTORY_LIMIT,
+      revisions,
+    },
+    wcWb,
+    async (rev) => {
+      fetchCount++;
+      return { ok: true, buffer: bufForRev(rev) };
+    }
+  );
+
+  // Local uncommitted cell detected immediately against BASE
+  const res1004 = await resolver.resolve({
+    kind: 'cell',
+    sheetName: 'Data',
+    rowId: '1004',
+    colKey: '攻击声音强度',
+    sourceColKey: '攻击声音强度',
+    schemaRowId: 'id',
+    schemaFieldId: 'shoot_sound_intensity',
+  });
+  assert.equal(res1004.status, 'uncommitted');
+  if (res1004.status === 'uncommitted') assert.equal(res1004.baseCommit?.revision, 100);
+
+  // Recent committed cell (r98) found via gallop + binary search
+  const res1001 = await resolver.resolve({
+    kind: 'cell',
+    sheetName: 'Data',
+    rowId: '1001',
+    colKey: '攻击声音强度',
+    sourceColKey: '攻击声音强度',
+    schemaRowId: 'id',
+    schemaFieldId: 'shoot_sound_intensity',
+  });
+  assert.equal(res1001.status, 'found');
+  if (res1001.status === 'found') assert.equal(res1001.commit.revision, 98);
+
+  // Older cell (r42) traced across header rename (r70) via Row-2 schemaFieldId!
+  const res1002 = await resolver.resolve({
+    kind: 'cell',
+    sheetName: 'Data',
+    rowId: '1002',
+    colKey: '攻击声音强度',
+    sourceColKey: '攻击声音强度',
+    schemaRowId: 'id',
+    schemaFieldId: 'shoot_sound_intensity',
+  });
+  assert.equal(res1002.status, 'found');
+  if (res1002.status === 'found') assert.equal(res1002.commit.revision, 42);
+
+  // Header rename commit (r70) traced via schemaFieldId!
+  const resHeader = await resolver.resolve({
+    kind: 'header-name',
+    sheetName: 'Data',
+    colKey: '攻击声音强度',
+    sourceColKey: '攻击声音强度',
+    isIdCol: false,
+    schemaRowId: 'id',
+    schemaFieldId: 'shoot_sound_intensity',
+  });
+  assert.equal(resHeader.status, 'found');
+  if (resHeader.status === 'found') assert.equal(resHeader.commit.revision, 70);
+
+  // Header comment commit (r95)
+  const resComment = await resolver.resolve({
+    kind: 'header-comment',
+    sheetName: 'Data',
+    colKey: '攻击声音强度',
+    sourceColKey: '攻击声音强度',
+    isIdCol: false,
+    schemaRowId: 'id',
+    schemaFieldId: 'shoot_sound_intensity',
+  });
+  assert.equal(resComment.status, 'found');
+  if (resComment.status === 'found') assert.equal(resComment.commit.revision, 95);
+
+  // Unchanged across all 100 commits -> older-than-limit
+  const res1003 = await resolver.resolve({
+    kind: 'cell',
+    sheetName: 'Data',
+    rowId: '1003',
+    colKey: '攻击声音强度',
+    sourceColKey: '攻击声音强度',
+    schemaRowId: 'id',
+    schemaFieldId: 'shoot_sound_intensity',
+  });
+  assert.equal(res1003.status, 'older-than-limit');
+  if (res1003.status === 'older-than-limit') {
+    assert.equal(res1003.limit, 100);
+    assert.equal(res1003.oldestChecked.revision, 1);
+  }
+  // Verify caching & binary search efficiency: far fewer than 100 fetches across all 6 queries!
+  assert.ok(fetchCount < 25, `Expected <25 revision fetches, got ${fetchCount}`);
+}
+console.log('Regression tests, review navigation, search, cell comments, SVN blame and 32 mirrored A/B exports passed.');

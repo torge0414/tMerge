@@ -12,6 +12,7 @@ import type {
   SheetDecision,
   SheetDiffEntry,
   SheetPresence,
+  SvnBlameTarget,
   WorkbookDecisions,
   WorkbookDiffResult,
 } from '../types';
@@ -87,7 +88,12 @@ function equalCellContent(a?: XLSX.CellObject, b?: XLSX.CellObject) {
   return value(a)?.valueOf() === value(b)?.valueOf();
 }
 
-function parseWorksheet(source: XLSX.WorkSheet, sheetName: string, issues: string[]): ParsedSheet {
+function parseWorksheet(
+  source: XLSX.WorkSheet,
+  sheetName: string,
+  issues: string[],
+  lenient = false
+): ParsedSheet {
   const range = XLSX.utils.decode_range(source['!ref'] || 'A1');
   const first = range.s.c;
   let last = first;
@@ -156,12 +162,12 @@ function parseWorksheet(source: XLSX.WorkSheet, sheetName: string, issues: strin
     const id = rowKey(formatCellValue(value(idCell)).trim(), r);
     const location = '「' + sheetName + '」第 ' + (r + 1) + ' 行';
     if (idCell?.t === 'e' && !idCell.f) {
-      issues.push(location + ' ID 无有效值');
+      if (!lenient) issues.push(location + ' ID 无有效值');
       continue;
     }
     const previous = sourceRows.get(id);
     if (previous !== undefined) {
-      issues.push(location + ' 与第 ' + (previous + 1) + ' 行 ID 重复（' + id + '）');
+      if (!lenient) issues.push(location + ' 与第 ' + (previous + 1) + ' 行 ID 重复（' + id + '）');
       continue;
     }
     const row = dict<CellRawValue>();
@@ -249,6 +255,92 @@ export function parseExcelBuffer(
   };
 }
 
+/**
+ * Lightweight single-sheet parser for historical SVN snapshots.
+ * Uses identical value/empty-string/formula/comment normalization as parseExcelBuffer,
+ * skips styles and unrelated sheets for speed, and silently ignores duplicate IDs in old revisions.
+ */
+export function parseSheetSnapshot(
+  buffer: ArrayBuffer,
+  fileName: string,
+  sheetName: string
+): ParsedSheet | null {
+  const isCsv = /\.csv$/i.test(fileName);
+  const wb = isCsv
+    ? XLSX.read(decodeCsv(buffer), { type: 'string', raw: true, dense: true })
+    : XLSX.read(buffer, {
+        type: 'array',
+        dense: true,
+        cellDates: true,
+        cellNF: false,
+        cellFormula: false,
+        cellStyles: false,
+        sheetStubs: true,
+        cellHTML: false,
+        xlfn: true,
+        bookFiles: false,
+        sheets: [sheetName],
+      });
+  const ws = isCsv ? wb.Sheets[wb.SheetNames[0]] : wb.Sheets[sheetName];
+  if (!ws) return null;
+  return parseWorksheet(ws, sheetName, [], true);
+}
+
+export type TargetSnapshotState =
+  | { exists: false }
+  | { exists: true; kind: 'cell'; cell?: XLSX.CellObject }
+  | { exists: true; kind: 'text'; text: string };
+
+function resolveHistoricalColKey(sheet: ParsedSheet, target: SvnBlameTarget): string | null {
+  if (target.isIdCol) return ID_KEY;
+  if (target.schemaRowId && target.schemaFieldId) {
+    const schemaRow = sheet.rowById[target.schemaRowId];
+    if (schemaRow) {
+      let matched: string | null = null;
+      let count = 0;
+      for (let i = 1; i < sheet.keys.length; i++) {
+        const k = sheet.keys[i];
+        if (formatCellValue(schemaRow[k]).trim() === target.schemaFieldId) {
+          matched = k;
+          count++;
+        }
+      }
+      if (count === 1 && matched) return matched;
+    }
+  }
+  return sheet.sourceColumns.has(target.sourceColKey) ? target.sourceColKey : null;
+}
+
+export function readTargetSnapshot(
+  sheet: ParsedSheet | null,
+  target: SvnBlameTarget
+): TargetSnapshotState {
+  if (!sheet) return { exists: false };
+  const colKey = resolveHistoricalColKey(sheet, target);
+  if (!colKey) return { exists: false };
+  if (!('rowId' in target)) {
+    if (target.kind === 'header-name') {
+      const idx = sheet.sourceColumns.get(colKey)! - sheet.sourceColumns.get(ID_KEY)!;
+      return { exists: true, kind: 'text', text: sheet.headers[idx] ?? '' };
+    }
+    return { exists: true, kind: 'text', text: sheet.headerComments[colKey] ?? '' };
+  }
+  if (!sheet.sourceRows.has(target.rowId)) return { exists: false };
+  const cell = sourceCell(sheet, colKey, target.rowId);
+  if (target.kind === 'cell-comment') {
+    return { exists: true, kind: 'text', text: comment(cell) };
+  }
+  return { exists: true, kind: 'cell', cell };
+}
+
+export function equalTargetSnapshots(a: TargetSnapshotState, b: TargetSnapshotState): boolean {
+  if (!a.exists || !b.exists) return a.exists === b.exists;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'text' && b.kind === 'text') return a.text === b.text;
+  if (a.kind === 'cell' && b.kind === 'cell') return equalCellContent(a.cell, b.cell);
+  return false;
+}
+
 function sourceCell(
   sheet: ParsedSheet | null,
   key: string,
@@ -321,23 +413,29 @@ function detectSchemaRow(a: ParsedSheet | null, b: ParsedSheet | null) {
   const fieldsA = collectSchemaFields(a, firstRowId);
   const fieldsB = collectSchemaFields(b, firstRowId);
   if (!fieldsA || !fieldsB) return null;
-  return { fieldsA, fieldsB };
+  return { firstRowId, fieldsA, fieldsB };
 }
 
 interface AlignedColumnPair {
   key: string;
   keyA?: string;
   keyB?: string;
+  schemaFieldId?: string;
 }
 
-function alignColumns(a: ParsedSheet | null, b: ParsedSheet | null): AlignedColumnPair[] {
+function alignColumns(
+  a: ParsedSheet | null,
+  b: ParsedSheet | null
+): { pairs: AlignedColumnPair[]; schemaRowId?: string } {
   const schema = detectSchemaRow(a, b);
   if (!schema || !a || !b) {
-    return union(a?.keys, b?.keys).map((key) => ({
-      key,
-      keyA: a?.sourceColumns.has(key) ? key : undefined,
-      keyB: b?.sourceColumns.has(key) ? key : undefined,
-    }));
+    return {
+      pairs: union(a?.keys, b?.keys).map((key) => ({
+        key,
+        keyA: a?.sourceColumns.has(key) ? key : undefined,
+        keyB: b?.sourceColumns.has(key) ? key : undefined,
+      })),
+    };
   }
 
   const sharedFieldOfKeyA = new Map<string, string>();
@@ -351,46 +449,51 @@ function alignColumns(a: ParsedSheet | null, b: ParsedSheet | null): AlignedColu
   }
 
   const matchedB = new Set<string>();
-  const rawPairs: { keyA?: string; keyB?: string }[] = [{ keyA: ID_KEY, keyB: ID_KEY }];
+  const rawPairs: { keyA?: string; keyB?: string; schemaFieldId?: string }[] = [
+    { keyA: ID_KEY, keyB: ID_KEY },
+  ];
 
   for (const keyA of a.keys.slice(1)) {
     const sharedField = sharedFieldOfKeyA.get(keyA);
     if (sharedField !== undefined) {
       const keyB = schema.fieldsB.uniqueFieldToKey.get(sharedField)!;
       matchedB.add(keyB);
-      rawPairs.push({ keyA, keyB });
+      rawPairs.push({ keyA, keyB, schemaFieldId: sharedField });
     } else if (b.sourceColumns.has(keyA) && !matchedB.has(keyA) && !sharedFieldOfKeyB.has(keyA)) {
       matchedB.add(keyA);
       rawPairs.push({ keyA, keyB: keyA });
     } else {
-      rawPairs.push({ keyA });
+      rawPairs.push({ keyA, schemaFieldId: schema.fieldsA.uniqueKeyToField.get(keyA) });
     }
   }
 
   for (const keyB of b.keys.slice(1)) {
     if (!matchedB.has(keyB)) {
-      rawPairs.push({ keyB });
+      rawPairs.push({ keyB, schemaFieldId: schema.fieldsB.uniqueKeyToField.get(keyB) });
     }
   }
 
   const usedKeys = new Set<string>([ID_KEY]);
-  return rawPairs.map((pair, i) => {
-    if (i === 0) return { key: ID_KEY, keyA: ID_KEY, keyB: ID_KEY };
-    const preferred = pair.keyA ?? pair.keyB!;
-    let key = preferred;
-    if (usedKeys.has(key)) {
-      let n = 1;
-      while (usedKeys.has(`\0col:${n}:${preferred}`)) n++;
-      key = `\0col:${n}:${preferred}`;
-    }
-    usedKeys.add(key);
-    return { key, keyA: pair.keyA, keyB: pair.keyB };
-  });
+  return {
+    schemaRowId: schema.firstRowId,
+    pairs: rawPairs.map((pair, i) => {
+      if (i === 0) return { key: ID_KEY, keyA: ID_KEY, keyB: ID_KEY };
+      const preferred = pair.keyA ?? pair.keyB!;
+      let key = preferred;
+      if (usedKeys.has(key)) {
+        let n = 1;
+        while (usedKeys.has(`\0col:${n}:${preferred}`)) n++;
+        key = `\0col:${n}:${preferred}`;
+      }
+      usedKeys.add(key);
+      return { key, keyA: pair.keyA, keyB: pair.keyB, schemaFieldId: pair.schemaFieldId };
+    }),
+  };
 }
 
 export function computeDiff(a: ParsedSheet | null, b: ParsedSheet | null): DiffResult {
   const both = !!(a && b);
-  const pairs = alignColumns(a, b);
+  const { pairs, schemaRowId } = alignColumns(a, b);
   const stats: DiffResult['stats'] = {
     totalRows: 0,
     conflictRows: 0,
@@ -403,7 +506,7 @@ export function computeDiff(a: ParsedSheet | null, b: ParsedSheet | null): DiffR
     headerNameDiffs: 0,
     headerCommentDiffs: 0,
   };
-  const columns = pairs.map<ColumnMeta>(({ key, keyA, keyB }, i) => {
+  const columns = pairs.map<ColumnMeta>(({ key, keyA, keyB, schemaFieldId }, i) => {
     const inA = keyA !== undefined,
       inB = keyB !== undefined;
     const labelA = inA
@@ -429,6 +532,7 @@ export function computeDiff(a: ParsedSheet | null, b: ParsedSheet | null): DiffR
       source: inA && inB ? 'both' : inA ? 'only-a' : 'only-b',
       sourceKeyA: keyA,
       sourceKeyB: keyB,
+      schemaFieldId,
       headerNameDiff,
       conflictCount: 0,
       headerCommentDiff: { commentA, commentB, isDifferent },
@@ -566,7 +670,15 @@ export function computeDiff(a: ParsedSheet | null, b: ParsedSheet | null): DiffR
   stats.totalRows = rows.length;
   const idHeaderDiff =
     a && b && a.headers[0] !== b.headers[0] ? { A: a.headers[0], B: b.headers[0] } : undefined;
-  return { idColumnHeader: columns[0].label, idHeaderDiff, columns, rows, stats, warnings: [] };
+  return {
+    idColumnHeader: columns[0].label,
+    idHeaderDiff,
+    schemaRowId,
+    columns,
+    rows,
+    stats,
+    warnings: [],
+  };
 }
 
 export function computeWorkbookDiff(wbA: ParsedWorkbook, wbB: ParsedWorkbook): WorkbookDiffResult {

@@ -45,7 +45,16 @@ import {
   nativeRevealInExplorer,
   nativeSaveExcelFile,
   nativeSetWindowTheme,
+  nativeSvnCatRevision,
+  nativeSvnGetFileHistory,
+  nativeSvnPrefetchRevisions,
 } from './lib/desktopBridge';
+import {
+  createSvnBlameResolver,
+  getGallopProbeRevisions,
+  SVN_HISTORY_LIMIT,
+  type SvnBlameResolver,
+} from './lib/svnBlame';
 import { cn } from './lib/utils';
 import type {
   CellChoice,
@@ -138,6 +147,8 @@ export default function App() {
 
   const [wbA, setWbA] = useState<ParsedWorkbook | null>(null);
   const [wbB, setWbB] = useState<ParsedWorkbook | null>(null);
+  const [svnResolverA, setSvnResolverA] = useState<SvnBlameResolver | null>(null);
+  const [svnResolverB, setSvnResolverB] = useState<SvnBlameResolver | null>(null);
 
   const [activeSheetName, setActiveSheetName] = useState<string>('');
   const [sheetSlideDir, setSheetSlideDir] = useState<'left' | 'right' | null>(null);
@@ -251,6 +262,89 @@ export default function App() {
     });
   }, [floatingSearchOpen]);
 
+  useEffect(() => {
+    const filePath = wbA?.filePath;
+    if (!wbA || !filePath || !isDesktopApp()) {
+      setSvnResolverA(null);
+      return;
+    }
+    let canceled = false;
+    setSvnResolverA(null);
+    void nativeSvnGetFileHistory(filePath, SVN_HISTORY_LIMIT).then((history) => {
+      if (canceled) return;
+      if (!history.available) {
+        setSvnResolverA(null);
+        return;
+      }
+      nativeSvnPrefetchRevisions(filePath, getGallopProbeRevisions(history));
+      setSvnResolverA(
+        createSvnBlameResolver(
+          history,
+          wbA,
+          async (rev) => {
+            const res = await nativeSvnCatRevision(filePath, rev);
+            if (!res.ok || !res.base64) {
+              return {
+                ok: false,
+                notFound: res.notFound,
+                error: res.error || '读取历史版本失败',
+              };
+            }
+            return { ok: true, buffer: base64ToArrayBuffer(res.base64) };
+          },
+          (revs) => nativeSvnPrefetchRevisions(filePath, revs)
+        )
+      );
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [wbA]);
+
+  useEffect(() => {
+    const filePath = wbB?.filePath;
+    if (!wbB || !filePath || !isDesktopApp()) {
+      setSvnResolverB(null);
+      return;
+    }
+    let canceled = false;
+    setSvnResolverB(null);
+    void nativeSvnGetFileHistory(filePath, SVN_HISTORY_LIMIT).then((history) => {
+      if (canceled) return;
+      if (!history.available) {
+        setSvnResolverB(null);
+        return;
+      }
+      nativeSvnPrefetchRevisions(filePath, getGallopProbeRevisions(history));
+      setSvnResolverB(
+        createSvnBlameResolver(
+          history,
+          wbB,
+          async (rev) => {
+            const res = await nativeSvnCatRevision(filePath, rev);
+            if (!res.ok || !res.base64) {
+              return {
+                ok: false,
+                notFound: res.notFound,
+                error: res.error || '读取历史版本失败',
+              };
+            }
+            return { ok: true, buffer: base64ToArrayBuffer(res.base64) };
+          },
+          (revs) => nativeSvnPrefetchRevisions(filePath, revs)
+        )
+      );
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [wbB]);
+
+  const svnResolvers = useMemo(
+    () => ({ A: svnResolverA, B: svnResolverB }),
+    [svnResolverA, svnResolverB]
+  );
+
   const wbDiff = useMemo(() => {
     if (!wbA || !wbB) return null;
     return computeWorkbookDiff(wbA, wbB);
@@ -304,6 +398,134 @@ export default function App() {
 
   const activeDiff = activeEntry?.diff ?? null;
   const activeSheetKey = activeEntry?.sheetName ?? '';
+
+  // Gently pre-resolve top diff targets on the active sheet in the background so hover feels instant
+  useEffect(() => {
+    if (!activeEntry || activeEntry.presence !== 'both') return;
+    if (!svnResolverA && !svnResolverB) return;
+
+    const { sheetName, diff } = activeEntry;
+    const colByKey = new Map(diff.columns.map((c) => [c.key, c]));
+    const queue: Array<{
+      side: 'A' | 'B';
+      resolver: SvnBlameResolver;
+      target: import('./types').SvnBlameTarget;
+    }> = [];
+
+    const pushBoth = (
+      make: (side: 'A' | 'B') => import('./types').SvnBlameTarget
+    ) => {
+      if (svnResolverA?.available) {
+        queue.push({ side: 'A', resolver: svnResolverA, target: make('A') });
+      }
+      if (svnResolverB?.available) {
+        queue.push({ side: 'B', resolver: svnResolverB, target: make('B') });
+      }
+    };
+
+    if (diff.idHeaderDiff && diff.columns[0]) {
+      const idCol = diff.columns[0];
+      pushBoth((side) => ({
+        kind: 'header-name',
+        sheetName,
+        colKey: idCol.key,
+        sourceColKey: (side === 'A' ? idCol.sourceKeyA : idCol.sourceKeyB) ?? idCol.key,
+        isIdCol: true,
+        schemaRowId: diff.schemaRowId,
+        schemaFieldId: idCol.schemaFieldId,
+      }));
+    }
+
+    for (const col of diff.columns) {
+      if (col.headerNameDiff) {
+        pushBoth((side) => ({
+          kind: 'header-name',
+          sheetName,
+          colKey: col.key,
+          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+          isIdCol: col.isIdCol,
+          schemaRowId: diff.schemaRowId,
+          schemaFieldId: col.schemaFieldId,
+        }));
+      }
+      if (col.headerCommentDiff.isDifferent) {
+        pushBoth((side) => ({
+          kind: 'header-comment',
+          sheetName,
+          colKey: col.key,
+          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+          isIdCol: col.isIdCol,
+          schemaRowId: diff.schemaRowId,
+          schemaFieldId: col.schemaFieldId,
+        }));
+      }
+    }
+
+    const MAX_PREWARM_CELLS = 24;
+    let cellCount = 0;
+    for (const row of diff.rows) {
+      if (cellCount >= MAX_PREWARM_CELLS) break;
+      for (const colKey of row.diffColKeys) {
+        if (cellCount >= MAX_PREWARM_CELLS) break;
+        const col = colByKey.get(colKey);
+        if (!col) continue;
+        cellCount++;
+        pushBoth((side) => ({
+          kind: 'cell',
+          sheetName,
+          rowId: row.id,
+          colKey: col.key,
+          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+          isIdCol: col.isIdCol,
+          schemaRowId: diff.schemaRowId,
+          schemaFieldId: col.schemaFieldId,
+        }));
+      }
+      for (const colKey of row.commentDiffColKeys) {
+        if (cellCount >= MAX_PREWARM_CELLS) break;
+        const col = colByKey.get(colKey);
+        if (!col) continue;
+        cellCount++;
+        pushBoth((side) => ({
+          kind: 'cell-comment',
+          sheetName,
+          rowId: row.id,
+          colKey: col.key,
+          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+          isIdCol: col.isIdCol,
+          schemaRowId: diff.schemaRowId,
+          schemaFieldId: col.schemaFieldId,
+        }));
+      }
+    }
+
+    if (queue.length === 0) return;
+
+    let canceled = false;
+    const yieldFrame = () =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 20);
+      });
+
+    void (async () => {
+      // Wait briefly so initial paint and parallel SVN prefetch get a head start
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 250);
+      });
+      for (const item of queue) {
+        if (canceled) return;
+        if (!item.resolver.getCached(item.target)) {
+          await item.resolver.resolve(item.target);
+          if (canceled) return;
+          await yieldFrame();
+        }
+      }
+    })();
+
+    return () => {
+      canceled = true;
+    };
+  }, [activeEntry, svnResolverA, svnResolverB]);
   const activeDecisions =
     (activeSheetKey && wbDecisions.bySheet[activeSheetKey]) || EMPTY_SHEET_DECISIONS;
   const activeSheetDecision: SheetDecision = activeSheetKey
@@ -367,6 +589,7 @@ export default function App() {
         try {
           const buf = base64ToArrayBuffer(result.base64);
           const parsed = parseExcelBuffer(buf, result.name, result.size);
+          if (result.path) parsed.filePath = result.path;
           applyParsedWorkbook(slot, parsed);
         } catch (err) {
           console.error(err);
@@ -1116,6 +1339,9 @@ export default function App() {
             >
               <DiffTable
                 ref={diffTableRef}
+                sheetName={activeEntry.sheetName}
+                schemaRowId={activeDiff.schemaRowId}
+                svnResolvers={svnResolvers}
                 idColumnHeader={activeDiff.idColumnHeader}
                 idHeaderDiff={activeDiff.idHeaderDiff}
                 onlyUnresolved={onlyUnresolved}

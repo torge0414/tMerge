@@ -1,3 +1,5 @@
+import type { SvnFileHistory } from '../types';
+
 export interface NativePickedFile {
   canceled?: boolean;
   name?: string;
@@ -13,12 +15,28 @@ export interface NativeSaveResult {
   error?: string;
 }
 
+export interface NativeSvnCatResult {
+  ok: boolean;
+  base64?: string;
+  notFound?: boolean;
+  error?: string;
+}
+
 interface PyWebViewApi {
   pick_excel_file: (title: string, slot: 'A' | 'B') => Promise<NativePickedFile>;
   save_excel_file: (defaultName: string, base64Data: string) => Promise<NativeSaveResult>;
   open_path: (filePath: string) => Promise<{ ok: boolean }>;
   reveal_in_explorer: (filePath: string) => Promise<{ ok: boolean }>;
   set_window_theme: (theme: 'dark' | 'light') => Promise<{ ok: boolean }>;
+  svn_get_file_history?: (filePath: string, limit?: number) => Promise<SvnFileHistory>;
+  svn_cat_revision?: (
+    filePath: string,
+    revision: number | 'BASE'
+  ) => Promise<NativeSvnCatResult>;
+  svn_prefetch_revisions?: (
+    filePath: string,
+    revisions: (number | 'BASE')[]
+  ) => Promise<{ ok: boolean; scheduled: number }>;
 }
 
 declare global {
@@ -90,5 +108,43 @@ export async function nativeSetWindowTheme(theme: 'dark' | 'light'): Promise<voi
     await window.pywebview?.api?.set_window_theme(theme);
   } catch {
     // Ignore in browser dev mode
+  }
+}
+
+export async function nativeSvnGetFileHistory(
+  filePath: string,
+  limit = 100
+): Promise<SvnFileHistory> {
+  try {
+    const res = await window.pywebview?.api?.svn_get_file_history?.(filePath, limit);
+    if (res && typeof res.available === 'boolean') return res;
+  } catch {
+    // Ignore when unavailable
+  }
+  return { available: false };
+}
+
+export async function nativeSvnCatRevision(
+  filePath: string,
+  revision: number | 'BASE'
+): Promise<NativeSvnCatResult> {
+  try {
+    const res = await window.pywebview?.api?.svn_cat_revision?.(filePath, revision);
+    if (res && typeof res.ok === 'boolean') return res;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  return { ok: false, error: 'SVN 接口不可用' };
+}
+
+export function nativeSvnPrefetchRevisions(
+  filePath: string,
+  revisions: (number | 'BASE')[]
+): void {
+  if (!revisions.length) return;
+  try {
+    void window.pywebview?.api?.svn_prefetch_revisions?.(filePath, revisions);
+  } catch {
+    // Best-effort background warmup
   }
 }

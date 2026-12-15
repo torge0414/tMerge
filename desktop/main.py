@@ -9,6 +9,8 @@ from typing import Any
 
 import webview
 
+from svn_service import SvnService
+
 
 def get_prefs_path() -> Path:
     appdata = os.environ.get("APPDATA")
@@ -78,6 +80,7 @@ class DesktopApi:
             self._default_dir = str(Path.home())
         self._prefs_path: Path = get_prefs_path()
         self._prefs: dict[str, str] = self._load_prefs()
+        self._svn = SvnService()
 
     def _load_prefs(self) -> dict[str, str]:
         for path in (self._prefs_path, get_legacy_prefs_path()):
@@ -212,6 +215,17 @@ class DesktopApi:
             apply_windows_titlebar_theme(self._window, theme)
             return {"ok": True}
         return {"ok": False}
+
+    def svn_get_file_history(self, file_path: str, limit: int = 100) -> dict[str, Any]:
+        return self._svn.get_file_history(file_path, limit=limit)
+
+    def svn_cat_revision(self, file_path: str, revision: int | str) -> dict[str, Any]:
+        return self._svn.cat_revision(file_path, revision)
+
+    def svn_prefetch_revisions(
+        self, file_path: str, revisions: list[int | str]
+    ) -> dict[str, Any]:
+        return self._svn.prefetch_revisions(file_path, revisions)
 
 
 def main() -> None:

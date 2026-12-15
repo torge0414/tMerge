@@ -1,9 +1,19 @@
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { InclusionButtons } from './Inclusion';
 import { TableRows, WINDOW_THRESHOLD, type RowWindow } from './WindowedRows';
 import { Check, ChevronDown, ChevronRight, FilterX, MessageSquareText } from 'lucide-react';
 import { dict, makeCellKey } from '../lib/excelEngine';
+import type { SvnBlameResolver } from '../lib/svnBlame';
 import { cn } from '../lib/utils';
+import { SvnHoverTooltip, type SvnHoverState } from './SvnHoverTooltip';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { SideBadge } from './ui/side-badge';
@@ -14,6 +24,7 @@ import type {
   DiffRow,
   MergeDecisions,
   SheetPresence,
+  SvnBlameTarget,
 } from '../types';
 
 import {
@@ -30,6 +41,9 @@ export interface DiffTableHandle {
 }
 
 interface DiffTableProps {
+  sheetName: string;
+  schemaRowId?: string;
+  svnResolvers?: { A: SvnBlameResolver | null; B: SvnBlameResolver | null };
   idColumnHeader: string;
   idHeaderDiff?: { A: string; B: string };
   onChooseIdHeader: (choice: CellChoice) => void;
@@ -64,6 +78,9 @@ function estimateVisualLen(text: string): number {
 export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
   (
     {
+      sheetName,
+      schemaRowId,
+      svnResolvers,
       idColumnHeader,
       idHeaderDiff,
       onChooseIdHeader,
@@ -93,6 +110,97 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
     const stickyHeaderCellRef = useRef<HTMLTableCellElement>(null);
     const targetElementsRef = useRef<Map<string, HTMLElement>>(new Map());
     const prevZoomRef = useRef<number>(zoom);
+    const [svnHover, setSvnHover] = useState<SvnHoverState | null>(null);
+    const hoverTimerRef = useRef<number | null>(null);
+    const hoverTokenRef = useRef(0);
+
+    const clearSvnHover = useCallback(() => {
+      hoverTokenRef.current += 1;
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      setSvnHover(null);
+    }, []);
+
+    useEffect(() => {
+      clearSvnHover();
+    }, [sheetName, svnResolvers, clearSvnHover]);
+
+    useEffect(() => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      container.addEventListener('scroll', clearSvnHover, { passive: true });
+      return () => container.removeEventListener('scroll', clearSvnHover);
+    }, [clearSvnHover]);
+
+    useEffect(() => clearSvnHover, [clearSvnHover]);
+
+    const handleOptionHoverEnter = useCallback(
+      (side: CellChoice, target: SvnBlameTarget, el: HTMLElement) => {
+        const resolver = svnResolvers?.[side];
+        // If this side's file is NOT in an SVN working copy, provide zero hover feedback.
+        if (!resolver || !resolver.available) return;
+
+        if (hoverTimerRef.current !== null) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+        const token = ++hoverTokenRef.current;
+        const cached = resolver.getCached(target);
+        const delay = cached ? 60 : 120;
+
+        hoverTimerRef.current = window.setTimeout(() => {
+          hoverTimerRef.current = null;
+          if (hoverTokenRef.current !== token || !el.isConnected) return;
+          const rect = el.getBoundingClientRect();
+          const hit = resolver.getCached(target);
+          if (hit) {
+            setSvnHover({ side, rect, loading: false, result: hit });
+            return;
+          }
+          setSvnHover({ side, rect, loading: true });
+          void resolver.resolve(target).then((result) => {
+            if (hoverTokenRef.current !== token || !el.isConnected) return;
+            setSvnHover({ side, rect: el.getBoundingClientRect(), loading: false, result });
+          });
+        }, delay);
+      },
+      [svnResolvers]
+    );
+
+    const makeSvnTarget = useCallback(
+      (
+        kind: SvnBlameTarget['kind'],
+        col: ColumnMeta,
+        side: CellChoice,
+        rowId?: string
+      ): SvnBlameTarget => {
+        const sourceColKey = (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key;
+        if (kind === 'cell' || kind === 'cell-comment') {
+          return {
+            kind,
+            sheetName,
+            rowId: rowId!,
+            colKey: col.key,
+            sourceColKey,
+            isIdCol: col.isIdCol,
+            schemaRowId,
+            schemaFieldId: col.schemaFieldId,
+          };
+        }
+        return {
+          kind,
+          sheetName,
+          colKey: col.key,
+          sourceColKey,
+          isIdCol: col.isIdCol,
+          schemaRowId,
+          schemaFieldId: col.schemaFieldId,
+        };
+      },
+      [sheetName, schemaRowId]
+    );
 
     const idColumnMeta = visibleColumns.find((c) => c.isIdCol) ?? null;
     const dataColumns = useMemo(() => visibleColumns.filter((c) => !c.isIdCol), [visibleColumns]);
@@ -308,12 +416,14 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
       onChoose,
       hideKey,
       targetId,
+      blameTarget,
     }: {
       diff: CommentDiff;
       chosen: CellChoice | undefined;
       onChoose: (choice: CellChoice) => void;
       hideKey: string;
       targetId?: string;
+      blameTarget?: (side: CellChoice) => SvnBlameTarget;
     }) => {
       const { commentA, commentB, isDifferent } = diff;
       if (!commentA && !commentB) return null;
@@ -353,6 +463,12 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                     type="button"
                     aria-pressed={chosen === side}
                     onClick={() => onChoose(side)}
+                    onMouseEnter={(e) => {
+                      if (blameTarget) {
+                        handleOptionHoverEnter(side, blameTarget(side), e.currentTarget);
+                      }
+                    }}
+                    onMouseLeave={clearSvnHover}
                     className={cn(
                       'flex w-full cursor-pointer items-start gap-1.5 rounded-md border border-transparent py-1.5 pl-2 pr-1 text-left text-xs transition-colors',
                       chosen === side
@@ -402,6 +518,9 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
         onChoose: (choice) => onChooseHeaderComment(col.key, choice),
         hideKey: makeHeaderCommentTargetId(col.key),
         targetId: diff.isDifferent ? makeHeaderCommentTargetId(col.key) : undefined,
+        blameTarget: diff.isDifferent
+          ? (side) => makeSvnTarget('header-comment', col, side)
+          : undefined,
       });
     };
 
@@ -500,6 +619,16 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                             decisions.idHeaderChoice === side && 'bg-accent'
                           )}
                           onClick={() => onChooseIdHeader(side)}
+                          onMouseEnter={(e) => {
+                            if (idColumnMeta) {
+                              handleOptionHoverEnter(
+                                side,
+                                makeSvnTarget('header-name', idColumnMeta, side),
+                                e.currentTarget
+                              );
+                            }
+                          }}
+                          onMouseLeave={clearSvnHover}
                         >
                           <SideBadge side={side} />
                           <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
@@ -576,6 +705,14 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                 type="button"
                                 aria-pressed={headerNameChosen === side}
                                 onClick={() => onChooseHeaderName(col.key, side)}
+                                onMouseEnter={(e) =>
+                                  handleOptionHoverEnter(
+                                    side,
+                                    makeSvnTarget('header-name', col, side),
+                                    e.currentTarget
+                                  )
+                                }
+                                onMouseLeave={clearSvnHover}
                                 className={cn(
                                   'flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-[13.5px] transition-colors',
                                   headerNameChosen === side
@@ -741,6 +878,8 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                 onChooseCellComment(row.id, idColumnMeta.key, choice),
                               hideKey: idCommentTargetId,
                               targetId: idCommentTargetId,
+                              blameTarget: (side) =>
+                                makeSvnTarget('cell-comment', idColumnMeta, side, row.id),
                             })}
                         </div>
                       </td>
@@ -799,6 +938,14 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                     <button
                                       type="button"
                                       onClick={() => onChooseCell(row.id, col.key, 'A')}
+                                      onMouseEnter={(e) =>
+                                        handleOptionHoverEnter(
+                                          'A',
+                                          makeSvnTarget('cell', col, 'A', row.id),
+                                          e.currentTarget
+                                        )
+                                      }
+                                      onMouseLeave={clearSvnHover}
                                       className={cn(
                                         'flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-transparent px-2.5 py-2 text-left text-sm transition-colors',
                                         chosen === 'A'
@@ -827,6 +974,14 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                     <button
                                       type="button"
                                       onClick={() => onChooseCell(row.id, col.key, 'B')}
+                                      onMouseEnter={(e) =>
+                                        handleOptionHoverEnter(
+                                          'B',
+                                          makeSvnTarget('cell', col, 'B', row.id),
+                                          e.currentTarget
+                                        )
+                                      }
+                                      onMouseLeave={clearSvnHover}
                                       className={cn(
                                         'flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-transparent px-2.5 py-2 text-left text-sm transition-colors',
                                         chosen === 'B'
@@ -867,6 +1022,8 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                       onChooseCellComment(row.id, col.key, choice),
                                     hideKey: commentTargetId,
                                     targetId: commentTargetId,
+                                    blameTarget: (side) =>
+                                      makeSvnTarget('cell-comment', col, side, row.id),
                                   })}
                               </div>
                             </td>
@@ -903,6 +1060,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
             )}
           </tbody>
         </table>
+        <SvnHoverTooltip hover={svnHover} />
       </div>
     );
   }

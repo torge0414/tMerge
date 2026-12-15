@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { Check, FileSpreadsheet, FolderOpen, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
@@ -22,15 +22,6 @@ export const DropZoneStage: React.FC<DropZoneStageProps> = ({
 }) => {
   const inputARef = useRef<HTMLInputElement>(null);
   const inputBRef = useRef<HTMLInputElement>(null);
-  const [dragSlot, setDragSlot] = useState<'A' | 'B' | null>(null);
-
-  const handleDrop = (slot: 'A' | 'B') => (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragSlot(null);
-    const file = e.dataTransfer.files?.[0];
-    if (file) onFileSelected(slot, file);
-  };
 
   const renderBay = (slot: 'A' | 'B', wb: ParsedWorkbook | null) => {
     const isA = slot === 'A';
@@ -38,19 +29,8 @@ export const DropZoneStage: React.FC<DropZoneStageProps> = ({
 
     return (
       <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragSlot(slot);
-        }}
-        onDragLeave={() => setDragSlot((prev) => (prev === slot ? null : prev))}
-        onDrop={handleDrop(slot)}
         className={cn(
-          'flex min-h-[248px] flex-col justify-between gap-5 rounded-xl border border-dashed border-border bg-card/75 p-6 transition-all',
-          wb && 'border-solid',
-          dragSlot === slot &&
-            (isA
-              ? 'border-solid border-[var(--diff-a)] bg-[var(--diff-a-bg)]'
-              : 'border-solid border-[var(--diff-b)] bg-[var(--diff-b-bg)]')
+          'flex min-h-[248px] flex-col justify-between gap-5 rounded-xl border border-border bg-card/75 p-6 transition-all'
         )}
       >
         <input
@@ -95,7 +75,7 @@ export const DropZoneStage: React.FC<DropZoneStageProps> = ({
             {wb ? <Check className="size-5" /> : <FileSpreadsheet className="size-5" />}
           </div>
           <div className="text-base font-semibold tracking-tight text-foreground break-all">
-            {wb ? wb.fileName : '拖入 Excel 文件'}
+            {wb ? wb.fileName : '选择 Excel 文件'}
           </div>
           <div className="text-[13px] font-medium text-muted-foreground">
             {wb
@@ -127,9 +107,6 @@ export const DropZoneStage: React.FC<DropZoneStageProps> = ({
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             导入两张表格
           </h1>
-          <p className="text-sm font-medium text-muted-foreground">
-            按首列 ID 与页签自动比对
-          </p>
         </div>
 
         <div className="grid grid-cols-2 items-stretch gap-5">

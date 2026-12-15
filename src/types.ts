@@ -18,6 +18,7 @@ export interface ParsedSheet {
 
 export interface ParsedWorkbook {
   fileName: string;
+  filePath?: string;
   fileSize: number;
   sheetNames: string[];
   sheets: Record<string, ParsedSheet>;
@@ -63,6 +64,7 @@ export interface ColumnMeta {
   source: 'both' | 'only-a' | 'only-b';
   sourceKeyA?: string;
   sourceKeyB?: string;
+  schemaFieldId?: string;
   headerNameDiff?: { A: string; B: string };
   conflictCount: number;
   headerCommentDiff: CommentDiff;
@@ -71,6 +73,7 @@ export interface ColumnMeta {
 export interface DiffResult {
   idColumnHeader: string;
   idHeaderDiff?: { A: string; B: string };
+  schemaRowId?: string;
   columns: ColumnMeta[];
   rows: DiffRow[];
   stats: {
@@ -145,3 +148,48 @@ export interface WorkbookDecisions {
 }
 
 export type SidebarFilter = 'all-diffs' | 'conflict' | 'added-b' | 'only-a' | 'same' | 'all';
+
+export interface SvnCommitEntry {
+  revision: number;
+  author: string;
+  date: string;
+  message: string;
+}
+
+export interface SvnFileHistory {
+  available: boolean;
+  filePath?: string;
+  baseRevision?: number;
+  lastChangedRevision?: number | null;
+  locallyModified?: boolean;
+  limit?: number;
+  revisions?: SvnCommitEntry[];
+  logError?: string | null;
+}
+
+export type SvnBlameTarget =
+  | {
+      kind: 'cell' | 'cell-comment';
+      sheetName: string;
+      rowId: string;
+      colKey: string;
+      sourceColKey: string;
+      isIdCol?: boolean;
+      schemaRowId?: string;
+      schemaFieldId?: string;
+    }
+  | {
+      kind: 'header-name' | 'header-comment';
+      sheetName: string;
+      colKey: string;
+      sourceColKey: string;
+      isIdCol: boolean;
+      schemaRowId?: string;
+      schemaFieldId?: string;
+    };
+
+export type SvnBlameResult =
+  | { status: 'found'; commit: SvnCommitEntry }
+  | { status: 'uncommitted'; baseCommit?: SvnCommitEntry }
+  | { status: 'older-than-limit'; limit: number; oldestChecked: SvnCommitEntry }
+  | { status: 'error'; message: string };

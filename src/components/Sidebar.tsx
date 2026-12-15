@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { Check, ChevronDown, ChevronUp, Download, FolderOpen, Moon, Sun, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
@@ -58,15 +58,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const inputARef = useRef<HTMLInputElement>(null);
   const inputBRef = useRef<HTMLInputElement>(null);
-  const [dragSlot, setDragSlot] = useState<'A' | 'B' | null>(null);
-
-  const handleDrop = (slot: 'A' | 'B') => (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragSlot(null);
-    const file = e.dataTransfer.files?.[0];
-    if (file) onFileSelected(slot, file);
-  };
 
   const renderSlot = (slot: 'A' | 'B', wb: ParsedWorkbook | null) => {
     const isA = slot === 'A';
@@ -76,21 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
 
     return (
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragSlot(slot);
-        }}
-        onDragLeave={() => setDragSlot((prev) => (prev === slot ? null : prev))}
-        onDrop={handleDrop(slot)}
-        className={cn(
-          'rounded-lg border border-sidebar-border bg-card/70 p-3 transition-colors',
-          dragSlot === slot &&
-            (isA
-              ? 'border-[var(--diff-a)] bg-[var(--diff-a-bg)]'
-              : 'border-[var(--diff-b)] bg-[var(--diff-b-bg)]')
-        )}
-      >
+      <div className="rounded-lg border border-sidebar-border bg-card/70 p-3 transition-colors">
         <input
           ref={inputRef}
           type="file"
