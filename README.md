@@ -2,12 +2,14 @@
 
 独立封装的 Windows 桌面应用（`tMerge.exe`），基于第一列 **ID** 精准比对两张 Excel 表格（`.xlsx` / `.xls` / `.csv`），提供高对比度暗色/浅色专业工作台界面，通过系统原生文件管理器选表、逐格选择版本、决定新增行去留，并通过系统原生保存对话框输出全新 Excel 表格。
 
-## 直接运行
+## 下载与运行（Windows）
 
-双击运行打包好的独立程序：
-- `release/tMerge.exe`
+1. 打开 [GitHub Releases](https://github.com/torge0414/tMerge/releases/latest)，在 **Assets** 中下载 `tMerge.exe`，无需下载 **Source code** 压缩包。
+2. 双击下载的 `tMerge.exe` 即可运行。
 
-测试样例位于 `samples/` 目录（`示例_表A.xlsx` 与 `示例_表B.xlsx`），可通过文件管理器选取体验。
+如果从源码自行打包，生成的程序位于 `release/tMerge.exe`。构建步骤见下方「本地开发与重新打包」。
+
+测试样例位于 [`samples/`](./samples) 目录（`示例_表A.xlsx` 与 `示例_表B.xlsx`），可在应用内分别选为表 A 和表 B，体验比对和合并。
 
 ## 核心能力
 
