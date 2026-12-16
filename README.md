@@ -35,23 +35,3 @@ npm run build
 # 2. 重新打包独立 exe（输出至 release/tMerge.exe）
 npm run build:exe
 ```
-
-## Code Signing Policy
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-### Team Roles
-
-- **Committers / Authors**: [@torge0414](https://github.com/torge0414)
-- **Reviewers**: [@torge0414](https://github.com/torge0414)
-- **Approvers**: [@torge0414](https://github.com/torge0414)
-
-### Build & Signing Process
-
-- Official Windows release binaries (`tMerge.exe`) are built automatically from tagged commits on GitHub-hosted Windows runners via [`.github/workflows/release.yml`](./.github/workflows/release.yml).
-- Unsigned build artifacts are submitted directly from GitHub Actions to SignPath for code signing before being published to [GitHub Releases](https://github.com/torge0414/tMerge/releases).
-- This program does not transfer user spreadsheet data or personal information to any remote server. See [PRIVACY.md](./PRIVACY.md) for full details.
-
-## License
-
-This project is licensed under the [MIT License](./LICENSE).
