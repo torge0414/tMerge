@@ -480,7 +480,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                           : 'font-medium hover:bg-accent/70'
                     )}
                   >
-                    <SideBadge side={side} size="sm" className="mt-0.5" />
+                    <SideBadge side={side} size="sm" />
                     <span className="block max-h-[12vh] min-w-0 flex-1 overflow-y-auto pr-1.5">
                       <span className="flex items-start gap-1.5">
                         <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-[1.45]">
@@ -489,7 +489,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                         {chosen === side && (
                           <Check
                             className={cn(
-                              'sticky top-0.5 mt-0.5 size-3.5 shrink-0',
+                              'sticky top-[1px] mt-[1px] size-3.5 shrink-0',
                               side === 'A' ? 'text-[var(--diff-a)]' : 'text-[var(--diff-b)]'
                             )}
                             strokeWidth={2.4}
@@ -615,7 +615,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                           type="button"
                           aria-pressed={decisions.idHeaderChoice === side}
                           className={cn(
-                            'flex cursor-pointer items-center gap-2 rounded p-1 text-left text-sm hover:bg-accent',
+                            'flex cursor-pointer items-start gap-2 rounded p-1 text-left text-sm hover:bg-accent',
                             decisions.idHeaderChoice === side && 'bg-accent'
                           )}
                           onClick={() => onChooseIdHeader(side)}
@@ -631,10 +631,12 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                           onMouseLeave={clearSvnHover}
                         >
                           <SideBadge side={side} />
-                          <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-[1.4]">
                             {idHeaderDiff[side] || '(空表头)'}
                           </span>
-                          {decisions.idHeaderChoice === side && <Check className="size-4" />}
+                          {decisions.idHeaderChoice === side && (
+                            <Check className="mt-[1px] size-4 shrink-0" />
+                          )}
                         </button>
                       ))}
                     </div>
@@ -725,7 +727,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                 )}
                               >
                                 <span className="flex min-w-0 flex-1 items-start gap-2">
-                                  <SideBadge side={side} className="mt-0.5" />
+                                  <SideBadge side={side} />
                                   <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-[1.4]">
                                     {col.headerNameDiff![side] || (
                                       <span className="italic text-muted-foreground">(空表头)</span>
@@ -735,7 +737,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                 {headerNameChosen === side && (
                                   <Check
                                     className={cn(
-                                      'mt-0.5 size-4 shrink-0',
+                                      'mt-[1px] size-4 shrink-0',
                                       side === 'A'
                                         ? 'text-[var(--diff-a)]'
                                         : 'text-[var(--diff-b)]'
@@ -956,7 +958,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                       )}
                                     >
                                       <span className="flex min-w-0 flex-1 items-start gap-2">
-                                        <SideBadge side="A" className="mt-0.5" />
+                                        <SideBadge side="A" />
                                         <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-[1.55]">
                                           {cell.displayA || (
                                             <span className="italic text-muted-foreground">(空)</span>
@@ -965,7 +967,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                       </span>
                                       {chosen === 'A' && (
                                         <Check
-                                          className="mt-0.5 size-4 shrink-0 text-[var(--diff-a)]"
+                                          className="mt-[1px] size-4 shrink-0 text-[var(--diff-a)]"
                                           strokeWidth={2.4}
                                         />
                                       )}
@@ -992,7 +994,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                       )}
                                     >
                                       <span className="flex min-w-0 flex-1 items-start gap-2">
-                                        <SideBadge side="B" className="mt-0.5" />
+                                        <SideBadge side="B" />
                                         <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-[1.55]">
                                           {cell.displayB || (
                                             <span className="italic text-muted-foreground">(空)</span>
@@ -1001,7 +1003,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                                       </span>
                                       {chosen === 'B' && (
                                         <Check
-                                          className="mt-0.5 size-4 shrink-0 text-[var(--diff-b)]"
+                                          className="mt-[1px] size-4 shrink-0 text-[var(--diff-b)]"
                                           strokeWidth={2.4}
                                         />
                                       )}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import * as XLSX from 'xlsx';
 import {
   buildMergedWorkbookBytesMulti,
@@ -576,4 +577,129 @@ function compare(a: ReturnType<typeof book>, b: ReturnType<typeof book>) {
   // Verify caching & binary search efficiency: far fewer than 100 fetches across all 6 queries!
   assert.ok(fetchCount < 25, `Expected <25 revision fetches, got ${fetchCount}`);
 }
-console.log('Regression tests, review navigation, search, cell comments, SVN blame and 32 mirrored A/B exports passed.');
+{
+  // Export preserves original comment rich-text font/size and VML box color/size/anchor (no SheetJS green gradient).
+  const makeStyledCommentBook = (val: string, widthPt: number, heightPt: number, extraLeadingRow = false) => {
+    const rows = extraLeadingRow
+      ? [
+          ['ID', 'Name'],
+          ['0', 'Pre'],
+          ['1', val],
+        ]
+      : [
+          ['ID', 'Name'],
+          ['1', val],
+        ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const cellRef = extraLeadingRow ? 'B3' : 'B2';
+    const rIdx = extraLeadingRow ? 2 : 1;
+    ws[cellRef].c = [{ a: 'Torge', t: '9pt 宋体长批注\n第二行' }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Data');
+    const raw = new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    const z = unzipSync(raw);
+    z['xl/comments1.xml'] = strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Torge</author></authors>` +
+        `<commentList><comment ref="${cellRef}" authorId="0"><text>` +
+        `<r><rPr><sz val="9"/><color rgb="FF000000"/><rFont val="宋体"/><charset val="134"/></rPr><t xml:space="preserve">9pt 宋体长批注\n第二行</t></r>` +
+        `</text></comment></commentList></comments>`
+    );
+    z['xl/drawings/vmlDrawing1.vml'] = strToU8(
+      `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` +
+        `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>` +
+        `<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>` +
+        `<v:shape id="_x0000_s1025" type="#_x0000_t202" style='position:absolute;margin-left:80pt;margin-top:5pt;width:${widthPt}pt;height:${heightPt}pt;z-index:1;visibility:hidden' fillcolor="infoBackground [80]" strokecolor="none [81]">` +
+        `<v:fill color2="infoBackground [80]"/><v:textbox><div style='text-align:left'></div></v:textbox>` +
+        `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>2, 15, ${rIdx}, 2, 5, 40, ${rIdx + 12}, 10</x:Anchor><x:Row>${rIdx}</x:Row><x:Column>1</x:Column></x:ClientData>` +
+        `</v:shape></xml>`
+    );
+    const patched = zipSync(z, { level: 3 });
+    return parseExcelBuffer(
+      patched.buffer.slice(patched.byteOffset, patched.byteOffset + patched.byteLength),
+      'styled-comment.xlsx'
+    );
+  };
+
+  // A has an extra leading row 0 -> row 1 moves from r=1 in B to r=2 in output; verify anchor shifts & size stays intact!
+  const wbA = makeStyledCommentBook('old', 240, 320, true);
+  const wbB = makeStyledCommentBook('new', 260, 340, false);
+  const wbDiff = computeWorkbookDiff(wbA, wbB);
+  const decisions = createInitialWorkbookDecisions(wbDiff);
+  decisions.bySheet.Data.rowIncludes['0'] = true;
+  decisions.bySheet.Data.cellChoices[makeCellKey('1', 'Name')] = 'B';
+  const outBytes = buildMergedWorkbookBytesMulti({ wbDiff, decisions, includeChangeLogSheet: false });
+  const outFiles = unzipSync(outBytes);
+  const cmtXml = strFromU8(outFiles['xl/comments1.xml']);
+  const vmlXml = strFromU8(outFiles['xl/drawings/vmlDrawing1.vml']);
+  assert.ok(cmtXml.includes('<sz val="9"/>'));
+  assert.ok(cmtXml.includes('<rFont val="宋体"/>'));
+  assert.ok(!vmlXml.includes('#ECFAD4') && !vmlXml.includes('#BEFF82') && !vmlXml.includes('type="gradient"'));
+  assert.ok(vmlXml.includes('fillcolor="infoBackground [80]"'));
+  assert.ok(vmlXml.includes('width:260pt') && vmlXml.includes('height:340pt'));
+  // Row shifted +1 (rIdx 1 -> 2), so anchor r1/r2 shift 1..13 -> 2..14 preserving 12-row height!
+  assert.ok(vmlXml.includes('<x:Row>2</x:Row>'));
+  assert.ok(vmlXml.includes('<x:Anchor>2, 15, 2, 2, 5, 40, 14, 10</x:Anchor>'));
+}
+{
+  // Export preserves workbook theme, default font (fonts[0]), indexedColors, col widths/styles, row heights, and freeze panes.
+  const makeRichWorkbook = (val: string) => {
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['ID', 'Name'],
+      ['1', val],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Data');
+    const raw = new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    const z = unzipSync(raw);
+    z['xl/theme/theme1.xml'] = strToU8(
+      strFromU8(z['xl/theme/theme1.xml']).replace('Office', 'CustomGameTheme')
+    );
+    z['xl/styles.xml'] = strToU8(
+      strFromU8(z['xl/styles.xml'])
+        .replace(
+          /<font>[\s\S]*?<\/font>/,
+          '<font><sz val="11"/><color rgb="FF000000"/><name val="等线"/><charset val="134"/></font>'
+        )
+        .replace(
+          '</styleSheet>',
+          '<colors><indexedColors><rgbColor rgb="00112233"/></indexedColors></colors></styleSheet>'
+        )
+    );
+    z['xl/worksheets/sheet1.xml'] = strToU8(
+      strFromU8(z['xl/worksheets/sheet1.xml'])
+        .replace(
+          '<sheetViews><sheetView workbookViewId="0"/></sheetViews>',
+          '<sheetViews><sheetView zoomScale="85" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>'
+        )
+        .replace(
+          '<sheetData>',
+          '<cols><col min="1" max="1" width="18.5" customWidth="1"/><col min="2" max="2" width="32.25" customWidth="1"/></cols><sheetData>'
+        )
+        .replace('<row r="1">', '<row r="1" ht="24" customHeight="1">')
+    );
+    const patched = zipSync(z, { level: 3 });
+    return parseExcelBuffer(
+      patched.buffer.slice(patched.byteOffset, patched.byteOffset + patched.byteLength),
+      'styled.xlsx'
+    );
+  };
+  const wbA = makeRichWorkbook('A');
+  const wbB = makeRichWorkbook('B');
+  const wbDiff = computeWorkbookDiff(wbA, wbB);
+  const decisions = createInitialWorkbookDecisions(wbDiff);
+  decisions.bySheet.Data.cellChoices[makeCellKey('1', 'Name')] = 'B';
+  const outBytes = buildMergedWorkbookBytesMulti({ wbDiff, decisions, includeChangeLogSheet: false });
+  const outFiles = unzipSync(outBytes);
+  assert.ok(strFromU8(outFiles['xl/theme/theme1.xml']).includes('CustomGameTheme'));
+  const st = strFromU8(outFiles['xl/styles.xml']);
+  assert.ok(!st.includes('<name val="Calibri"/>'));
+  assert.ok(st.includes('<name val="等线"/>'));
+  assert.ok(st.includes('<rgbColor rgb="00112233"/>'));
+  const sh = strFromU8(outFiles['xl/worksheets/sheet1.xml']);
+  assert.ok(sh.includes('state="frozen"') && sh.includes('zoomScale="85"'));
+  assert.ok(sh.includes('defaultRowHeight="15"'));
+  assert.ok(sh.includes('width="18.5"') && sh.includes('width="32.25"'));
+  assert.ok(sh.includes('ht="24"') && sh.includes('customHeight="1"'));
+}
+console.log('Regression tests, review navigation, search, cell comments, full OOXML style preservation, SVN blame and 32 mirrored A/B exports passed.');

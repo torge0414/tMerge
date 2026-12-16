@@ -992,6 +992,34 @@ export function buildMergedWorkbookMulti(
     const styleIndex = wb.SheetNames.length;
     const diff = entry.diff;
     const defaultSide = sources.A ? 'A' : 'B';
+    const primarySheet = sources[defaultSide]!;
+    if (styles) {
+      if (!styles.primaryDoc && primarySheet.styles?.doc) {
+        styles.primaryDoc = primarySheet.styles.doc;
+      }
+      if (!styles.primaryThemeXml && primarySheet.styles?.themeXml) {
+        styles.primaryThemeXml = primarySheet.styles.themeXml;
+      }
+      if (
+        primarySheet.styles &&
+        (primarySheet.styles.sheetViewsXml ||
+          primarySheet.styles.sheetFormatPrXml ||
+          primarySheet.styles.tabColorXml)
+      ) {
+        styles.sheetMeta.set(styleIndex, {
+          sheetViewsXml: primarySheet.styles.sheetViewsXml,
+          sheetFormatPrXml: primarySheet.styles.sheetFormatPrXml,
+          tabColorXml: primarySheet.styles.tabColorXml,
+        });
+      }
+      // Record header row height/style (output row 0)
+      const headerRowStyle = primarySheet.styles?.rows.get(primarySheet.headerRow);
+      if (headerRowStyle) {
+        let sheetRows = styles.rows.get(styleIndex);
+        if (!sheetRows) styles.rows.set(styleIndex, (sheetRows = new Map()));
+        sheetRows.set(0, { doc: primarySheet.styles?.doc ?? null, entry: headerRowStyle });
+      }
+    }
     const widths = columns.map((c) => Math.max(10, estimateCharWidth(c.label) + 3));
     const put = (r: number, c: number, side: CellChoice, id?: string, commentSide = side) => {
       const sheet = sources[side]!;
@@ -1007,17 +1035,32 @@ export function buildMergedWorkbookMulti(
       if (note) cell.c = note;
       else delete cell.c;
       const dest = addr(r, c);
-      if (styles && sheet.styles) {
+      if (styles && sheet.styles?.doc) {
         const srcR = id === undefined ? sheet.headerRow : sheet.sourceRows.get(id);
         const srcC = sheet.sourceColumns.get(key);
         if (srcR !== undefined && srcC !== undefined) {
           const index = sheet.styles.indexes.get(
             srcR === r && srcC === c ? dest : addr(srcR, srcC)
           );
-          if (index) {
+          if (index !== undefined && (index > 0 || sheet.styles.doc !== styles.primaryDoc)) {
             let chosen = styles.sheets.get(styleIndex);
             if (!chosen) styles.sheets.set(styleIndex, (chosen = new Map()));
             chosen.set(dest, { doc: sheet.styles.doc, index });
+          }
+        }
+      }
+      if (styles && note) {
+        const commentSheet = sources[commentSide];
+        if (commentSheet?.styles?.comments.size) {
+          const cSrcR = id === undefined ? commentSheet.headerRow : commentSheet.sourceRows.get(id);
+          const cSrcC = commentSheet.sourceColumns.get(commentKey);
+          if (cSrcR !== undefined && cSrcC !== undefined) {
+            const cStyle = commentSheet.styles.comments.get(addr(cSrcR, cSrcC).toUpperCase());
+            if (cStyle) {
+              let sheetComments = styles.comments.get(styleIndex);
+              if (!sheetComments) styles.comments.set(styleIndex, (sheetComments = new Map()));
+              sheetComments.set(dest.toUpperCase(), { entry: cStyle, destRow: r, destCol: c });
+            }
           }
         }
       }
@@ -1080,6 +1123,19 @@ export function buildMergedWorkbookMulti(
       const commentSide = note.isDifferent ? dec.headerCommentChoices[col.key] : side;
       if (note.isDifferent)
         log(name, '-', '批注', colLabel, note.commentA, note.commentB, commentSide);
+      if (styles) {
+        const colSheet = sources[col.source === 'only-b' ? 'B' : defaultSide];
+        const colSrcC = colSheet?.sourceColumns.get(
+          colSourceKey(col, col.source === 'only-b' ? 'B' : defaultSide)
+        );
+        const colStyle =
+          colSrcC !== undefined ? colSheet?.styles?.cols.get(colSrcC) : undefined;
+        if (colStyle) {
+          let sheetCols = styles.cols.get(styleIndex);
+          if (!sheetCols) styles.cols.set(styleIndex, (sheetCols = new Map()));
+          sheetCols.set(c, { doc: colSheet?.styles?.doc ?? null, entry: colStyle });
+        }
+      }
       put(0, c, side, undefined, commentSide);
     });
     for (const row of diff.rows) {
@@ -1095,6 +1151,16 @@ export function buildMergedWorkbookMulti(
         );
     }
     rows.forEach(({ row, outputRow }) => {
+      if (styles) {
+        const rowSheet = row.rowA ? sources.A : sources.B;
+        const rowSrcR = rowSheet?.sourceRows.get(row.id);
+        const rowStyle = rowSrcR !== undefined ? rowSheet?.styles?.rows.get(rowSrcR) : undefined;
+        if (rowStyle) {
+          let sheetRows = styles.rows.get(styleIndex);
+          if (!sheetRows) styles.rows.set(styleIndex, (sheetRows = new Map()));
+          sheetRows.set(outputRow, { doc: rowSheet?.styles?.doc ?? null, entry: rowStyle });
+        }
+      }
       columns.forEach((col, c) => {
         const cell = row.cells[col.key];
         const colLabel = col.headerNameDiff
@@ -1161,7 +1227,14 @@ export function buildMergedWorkbookMulti(
 }
 
 export function buildMergedWorkbookBytesMulti(options: ExportOptions) {
-  const styles: ExportStyles = { formulas: false, sheets: new Map() };
+  const styles: ExportStyles = {
+    formulas: false,
+    sheets: new Map(),
+    comments: new Map(),
+    cols: new Map(),
+    rows: new Map(),
+    sheetMeta: new Map(),
+  };
   const wb = buildMergedWorkbookMulti(options, styles);
   const data: Uint8Array = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   return writeStyles(styles, data);
