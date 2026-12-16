@@ -4,12 +4,15 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import webbrowser
 from pathlib import Path
 from typing import Any
 
 import webview
 
 from svn_service import SvnService
+from updater import AppUpdater
 
 
 def get_prefs_path() -> Path:
@@ -81,6 +84,7 @@ class DesktopApi:
         self._prefs_path: Path = get_prefs_path()
         self._prefs: dict[str, str] = self._load_prefs()
         self._svn = SvnService()
+        self._updater = AppUpdater()
 
     def _load_prefs(self) -> dict[str, str]:
         for path in (self._prefs_path, get_legacy_prefs_path()):
@@ -226,6 +230,32 @@ class DesktopApi:
         self, file_path: str, revisions: list[int | str]
     ) -> dict[str, Any]:
         return self._svn.prefetch_revisions(file_path, revisions)
+
+    def check_for_update(self) -> dict[str, Any]:
+        return self._updater.check_for_update()
+
+    def start_update(self) -> dict[str, Any]:
+        def exit_for_update() -> None:
+            threading.Timer(0.4, os._exit, args=(0,)).start()
+            try:
+                if self._window is not None:
+                    self._window.destroy()
+            except Exception:
+                os._exit(0)
+
+        return self._updater.start_update(on_ready_to_exit=exit_for_update)
+
+    def get_update_status(self) -> dict[str, Any]:
+        return self._updater.get_status()
+
+    def open_url(self, url: str) -> dict[str, bool]:
+        try:
+            if url and (url.startswith("https://") or url.startswith("http://")):
+                webbrowser.open(url)
+                return {"ok": True}
+        except Exception:
+            pass
+        return {"ok": False}
 
 
 def main() -> None:

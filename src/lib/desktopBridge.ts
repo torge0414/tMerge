@@ -22,12 +22,36 @@ export interface NativeSvnCatResult {
   error?: string;
 }
 
+export interface AppUpdateInfo {
+  hasUpdate: boolean;
+  currentVersion?: string;
+  latestVersion?: string;
+  downloadUrl?: string;
+  assetSize?: number;
+  releaseUrl?: string;
+  notes?: string;
+}
+
+export interface AppUpdateStatus {
+  status: 'idle' | 'downloading' | 'installing' | 'done_dev' | 'error';
+  downloaded: number;
+  total: number;
+  percent: number;
+  version: string;
+  error: string;
+  devPath?: string;
+}
+
 interface PyWebViewApi {
   pick_excel_file: (title: string, slot: 'A' | 'B') => Promise<NativePickedFile>;
   save_excel_file: (defaultName: string, base64Data: string) => Promise<NativeSaveResult>;
   open_path: (filePath: string) => Promise<{ ok: boolean }>;
+  open_url?: (url: string) => Promise<{ ok: boolean }>;
   reveal_in_explorer: (filePath: string) => Promise<{ ok: boolean }>;
   set_window_theme: (theme: 'dark' | 'light') => Promise<{ ok: boolean }>;
+  check_for_update?: () => Promise<AppUpdateInfo>;
+  start_update?: () => Promise<{ ok: boolean; alreadyRunning?: boolean; error?: string }>;
+  get_update_status?: () => Promise<AppUpdateStatus>;
   svn_get_file_history?: (filePath: string, limit?: number) => Promise<SvnFileHistory>;
   svn_cat_revision?: (
     filePath: string,
@@ -146,5 +170,51 @@ export function nativeSvnPrefetchRevisions(
     void window.pywebview?.api?.svn_prefetch_revisions?.(filePath, revisions);
   } catch {
     // Best-effort background warmup
+  }
+}
+
+export async function nativeCheckForUpdate(): Promise<AppUpdateInfo> {
+  try {
+    const res = await window.pywebview?.api?.check_for_update?.();
+    if (res && typeof res.hasUpdate === 'boolean') return res;
+  } catch {
+    // Silently ignore network/dev-mode errors
+  }
+  return { hasUpdate: false };
+}
+
+export async function nativeStartUpdate(): Promise<{
+  ok: boolean;
+  alreadyRunning?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await window.pywebview?.api?.start_update?.();
+    if (res && typeof res.ok === 'boolean') return res;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  return { ok: false, error: '当前环境不支持自动更新' };
+}
+
+export async function nativeGetUpdateStatus(): Promise<AppUpdateStatus | null> {
+  try {
+    const res = await window.pywebview?.api?.get_update_status?.();
+    if (res && typeof res.status === 'string') return res;
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+export async function nativeOpenUrl(url: string): Promise<void> {
+  try {
+    if (window.pywebview?.api?.open_url) {
+      await window.pywebview.api.open_url(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  } catch {
+    // Ignore
   }
 }

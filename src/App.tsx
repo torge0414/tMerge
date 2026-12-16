@@ -16,6 +16,7 @@ import { DiffTable, type DiffTableHandle } from './components/DiffTable';
 import { InclusionButtons } from './components/Inclusion';
 import { SheetTabBar } from './components/SheetTabBar';
 import { ExportModal } from './components/ExportModal';
+import { UpdateButton, UpdateProgressDialog } from './components/UpdateButton';
 import {
   createReviewIndex,
   makeCellCommentTargetId,
@@ -40,14 +41,20 @@ import {
 import {
   base64ToArrayBuffer,
   isDesktopApp,
+  nativeCheckForUpdate,
+  nativeGetUpdateStatus,
   nativeOpenPath,
+  nativeOpenUrl,
   nativePickExcelFile,
   nativeRevealInExplorer,
   nativeSaveExcelFile,
   nativeSetWindowTheme,
+  nativeStartUpdate,
   nativeSvnCatRevision,
   nativeSvnGetFileHistory,
   nativeSvnPrefetchRevisions,
+  type AppUpdateInfo,
+  type AppUpdateStatus,
 } from './lib/desktopBridge';
 import {
   createSvnBlameResolver,
@@ -187,6 +194,10 @@ export default function App() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [problem, setProblem] = useState('');
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const updateCheckedRef = useRef(false);
 
   const toggleTheme = useCallback(() => {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
@@ -232,12 +243,63 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    const runCheck = () => {
+      if (updateCheckedRef.current || !isDesktopApp()) return;
+      updateCheckedRef.current = true;
+      void nativeCheckForUpdate().then((info) => {
+        if (info.hasUpdate) setUpdateInfo(info);
+      });
+    };
+    runCheck();
     const onReady = () => {
       void nativeSetWindowTheme(theme);
+      runCheck();
     };
     window.addEventListener('pywebviewready', onReady);
     return () => window.removeEventListener('pywebviewready', onReady);
   }, [theme]);
+
+  useEffect(() => {
+    if (updateStatus?.status !== 'downloading' && updateStatus?.status !== 'installing') return;
+    let canceled = false;
+    const timer = window.setInterval(() => {
+      void nativeGetUpdateStatus().then((st) => {
+        if (!canceled && st) setUpdateStatus(st);
+      });
+    }, 150);
+    return () => {
+      canceled = true;
+      window.clearInterval(timer);
+    };
+  }, [updateStatus?.status]);
+
+  const handleStartOrShowUpdate = useCallback(() => {
+    if (!updateInfo?.hasUpdate) return;
+    setUpdateDialogOpen(true);
+    if (updateStatus?.status === 'downloading' || updateStatus?.status === 'installing') {
+      return;
+    }
+    setUpdateStatus({
+      status: 'downloading',
+      downloaded: 0,
+      total: updateInfo.assetSize ?? 0,
+      percent: 0,
+      version: updateInfo.latestVersion ?? '',
+      error: '',
+    });
+    void nativeStartUpdate().then((res) => {
+      if (!res.ok) {
+        setUpdateStatus({
+          status: 'error',
+          downloaded: 0,
+          total: updateInfo.assetSize ?? 0,
+          percent: 0,
+          version: updateInfo.latestVersion ?? '',
+          error: res.error || '启动更新失败',
+        });
+      }
+    });
+  }, [updateInfo, updateStatus?.status]);
 
   const showToast = (
     message: string,
@@ -1118,6 +1180,9 @@ export default function App() {
           collapsed={sidebarCollapsed}
           theme={theme}
           onToggleTheme={toggleTheme}
+          updateInfo={updateInfo}
+          updateStatus={updateStatus}
+          onClickUpdate={handleStartOrShowUpdate}
           wbA={wbA}
           wbB={wbB}
           wbDiff={wbDiff}
@@ -1248,14 +1313,21 @@ export default function App() {
                 </TableToggle>
               </>
             ) : (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-                onClick={toggleTheme}
-              >
-                {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              </Button>
+              <div className="flex items-center gap-2">
+                <UpdateButton
+                  updateInfo={updateInfo}
+                  updateStatus={updateStatus}
+                  onClick={handleStartOrShowUpdate}
+                />
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                  onClick={toggleTheme}
+                >
+                  {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                </Button>
+              </div>
             )}
           </div>
         </header>
@@ -1455,6 +1527,15 @@ export default function App() {
           onConfirmExport={handleConfirmExport}
         />
       )}
+
+      <UpdateProgressDialog
+        open={updateDialogOpen}
+        updateInfo={updateInfo}
+        updateStatus={updateStatus}
+        onClose={() => setUpdateDialogOpen(false)}
+        onRetry={handleStartOrShowUpdate}
+        onOpenReleasePage={(url) => void nativeOpenUrl(url)}
+      />
 
       <Dialog
         open={!!problem}

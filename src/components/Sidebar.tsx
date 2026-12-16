@@ -1,14 +1,19 @@
 import React, { useRef } from 'react';
 import { Check, ChevronDown, ChevronUp, Download, FolderOpen, Moon, Sun, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import type { AppUpdateInfo, AppUpdateStatus } from '../lib/desktopBridge';
 import { Button } from './ui/button';
 import { SideBadge } from './ui/side-badge';
+import { UpdateButton } from './UpdateButton';
 import type { DiffResult, ParsedWorkbook, SidebarFilter, WorkbookDiffResult } from '../types';
 
 interface SidebarProps {
   collapsed: boolean;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  updateInfo: AppUpdateInfo | null;
+  updateStatus: AppUpdateStatus | null;
+  onClickUpdate: () => void;
   wbA: ParsedWorkbook | null;
   wbB: ParsedWorkbook | null;
   wbDiff: WorkbookDiffResult | null;
@@ -35,6 +40,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed,
   theme,
   onToggleTheme,
+  updateInfo,
+  updateStatus,
+  onClickUpdate,
   wbA,
   wbB,
   wbDiff,
@@ -188,14 +196,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
               文件
             </span>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-              onClick={onToggleTheme}
-            >
-              {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <UpdateButton
+                compact
+                updateInfo={updateInfo}
+                updateStatus={updateStatus}
+                onClick={onClickUpdate}
+              />
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                onClick={onToggleTheme}
+              >
+                {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </Button>
+            </div>
           </div>
           <div className="flex flex-col gap-2.5">
             {renderSlot('A', wbA)}
