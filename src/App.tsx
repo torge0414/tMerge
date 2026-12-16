@@ -41,6 +41,7 @@ import {
 } from './lib/excelEngine';
 import {
   base64ToArrayBuffer,
+  canCheckForUpdate,
   isDesktopApp,
   nativeCheckForUpdate,
   nativeGetUpdateStatus,
@@ -198,7 +199,6 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
-  const updateCheckedRef = useRef(false);
   const [sheetSvnHover, setSheetSvnHover] = useState<SvnHoverState | null>(null);
   const sheetHoverTimerRef = useRef<number | null>(null);
   const sheetHoverTokenRef = useRef(0);
@@ -289,21 +289,51 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    const runCheck = () => {
-      if (updateCheckedRef.current || !isDesktopApp()) return;
-      updateCheckedRef.current = true;
-      void nativeCheckForUpdate().then((info) => {
-        if (info.hasUpdate) setUpdateInfo(info);
-      });
-    };
-    runCheck();
-    const onReady = () => {
-      void nativeSetWindowTheme(theme);
-      runCheck();
-    };
-    window.addEventListener('pywebviewready', onReady);
-    return () => window.removeEventListener('pywebviewready', onReady);
+    const syncTheme = () => { void nativeSetWindowTheme(theme); };
+    window.addEventListener('pywebviewready', syncTheme);
+    return () => window.removeEventListener('pywebviewready', syncTheme);
   }, [theme]);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    let stopped = false;
+    let checking = false;
+    let failures = 0;
+    const bridgeDeadline = Date.now() + 15000;
+
+    const check = async () => {
+      if (stopped || checking) return;
+      window.clearTimeout(timer);
+      // The API object can exist before the native methods have been injected.
+      if (!canCheckForUpdate()) {
+        if (Date.now() < bridgeDeadline) timer = window.setTimeout(check, 200);
+        return;
+      }
+      checking = true;
+      const info = await nativeCheckForUpdate();
+      checking = false;
+      if (stopped) return;
+      if (info?.hasUpdate) {
+        stopped = true;
+        setUpdateInfo(info);
+        return;
+      }
+      // Retry transient failures sooner than a confirmed up-to-date result.
+      failures = info ? 0 : failures + 1;
+      const delay = failures ? [2000, 10000, 60000][failures - 1] : undefined;
+      timer = window.setTimeout(check, delay ?? 30 * 60 * 1000);
+    };
+
+    window.addEventListener('pywebviewready', check);
+    window.addEventListener('online', check);
+    void check();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('pywebviewready', check);
+      window.removeEventListener('online', check);
+    };
+  }, []);
 
   useEffect(() => {
     if (updateStatus?.status !== 'downloading' && updateStatus?.status !== 'installing') return;

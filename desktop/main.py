@@ -85,6 +85,7 @@ class DesktopApi:
         self._prefs: dict[str, str] = self._load_prefs()
         self._svn = SvnService()
         self._updater = AppUpdater()
+        self._updater.precheck_async()
 
     def _load_prefs(self) -> dict[str, str]:
         for path in (self._prefs_path, get_legacy_prefs_path()):
@@ -231,7 +232,7 @@ class DesktopApi:
     ) -> dict[str, Any]:
         return self._svn.prefetch_revisions(file_path, revisions)
 
-    def check_for_update(self) -> dict[str, Any]:
+    def check_for_update(self) -> dict[str, Any] | None:
         return self._updater.check_for_update()
 
     def start_update(self) -> dict[str, Any]:

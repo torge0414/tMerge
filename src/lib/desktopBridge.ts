@@ -72,7 +72,11 @@ declare global {
 }
 
 export function isDesktopApp(): boolean {
-  return Boolean(window.pywebview?.api);
+  return typeof window.pywebview?.api?.pick_excel_file === 'function';
+}
+
+export function canCheckForUpdate(): boolean {
+  return typeof window.pywebview?.api?.check_for_update === 'function';
 }
 
 export function base64ToArrayBuffer(base64: string): ArrayBuffer {
@@ -173,14 +177,14 @@ export function nativeSvnPrefetchRevisions(
   }
 }
 
-export async function nativeCheckForUpdate(): Promise<AppUpdateInfo> {
+export async function nativeCheckForUpdate(): Promise<AppUpdateInfo | null> {
   try {
     const res = await window.pywebview?.api?.check_for_update?.();
     if (res && typeof res.hasUpdate === 'boolean') return res;
   } catch {
     // Silently ignore network/dev-mode errors
   }
-  return { hasUpdate: false };
+  return null;
 }
 
 export async function nativeStartUpdate(): Promise<{

@@ -1,17 +1,19 @@
 import base64
 import json
+from http.client import HTTPException
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-APP_VERSION = "0.2.3"
+APP_VERSION = "0.2.4"
 GITHUB_REPO = "torge0414/tMerge"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 EXPECTED_ASSET_NAME = "tMerge.exe"
@@ -125,6 +127,8 @@ class AppUpdater:
         self._current_version = current_version
         self._api_url = api_url
         self._lock = threading.Lock()
+        self._check_lock = threading.Lock()
+        self._expires_at = 0.0
         self._latest: dict[str, Any] | None = None
         self._state: dict[str, Any] = {
             "status": "idle",  # idle | downloading | installing | done_dev | error
@@ -137,7 +141,29 @@ class AppUpdater:
         }
         self._downloading = False
 
-    def check_for_update(self) -> dict[str, Any]:
+    def precheck_async(self) -> None:
+        threading.Thread(
+            target=self.check_for_update,
+            daemon=True,
+            name="tmerge-update-precheck",
+        ).start()
+
+    def check_for_update(self) -> dict[str, Any] | None:
+        # Share the startup request with WebView. Do not cache failed requests.
+        with self._check_lock:
+            if self._latest is not None and time.monotonic() < self._expires_at:
+                return dict(self._latest)
+            try:
+                info = self._fetch_release()
+            except (OSError, HTTPException, ValueError, TypeError, OverflowError):
+                return None
+            if info is not None:
+                with self._lock:
+                    self._latest = info
+                    self._expires_at = time.monotonic() + 60
+            return info
+
+    def _fetch_release(self) -> dict[str, Any] | None:
         req = urllib.request.Request(
             self._api_url,
             headers={
@@ -145,47 +171,30 @@ class AppUpdater:
                 "User-Agent": f"tMerge/{self._current_version}",
             },
         )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                raw = resp.read().decode("utf-8")
-            data = json.loads(raw)
-        except Exception:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.load(resp)
+        if not isinstance(data, dict) or not data.get("tag_name"):
+            return None
+        tag = str(data["tag_name"]).strip()
+        if data.get("draft") or data.get("prerelease") or not is_newer_version(tag, self._current_version):
             return {"hasUpdate": False, "currentVersion": self._current_version}
 
-        if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
-            return {"hasUpdate": False, "currentVersion": self._current_version}
-
-        tag = str(data.get("tag_name") or "").strip()
-        if not tag or not is_newer_version(tag, self._current_version):
-            return {"hasUpdate": False, "currentVersion": self._current_version}
-
-        assets = data.get("assets") or []
-        asset_url = ""
-        asset_size = 0
-        for asset in assets:
-            if not isinstance(asset, dict):
+        for asset in data.get("assets") or []:
+            if not isinstance(asset, dict) or str(asset.get("name")).lower() != EXPECTED_ASSET_NAME.lower():
                 continue
-            name = str(asset.get("name") or "")
-            if name.lower() == EXPECTED_ASSET_NAME.lower():
-                asset_url = str(asset.get("browser_download_url") or "")
-                asset_size = int(asset.get("size") or 0)
-                break
-
-        if not asset_url:
-            return {"hasUpdate": False, "currentVersion": self._current_version}
-
-        info = {
-            "hasUpdate": True,
-            "currentVersion": self._current_version,
-            "latestVersion": tag,
-            "downloadUrl": asset_url,
-            "assetSize": asset_size,
-            "releaseUrl": str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases"),
-            "notes": str(data.get("body") or ""),
-        }
-        with self._lock:
-            self._latest = info
-        return info
+            if not asset.get("browser_download_url") or asset.get("state", "uploaded") != "uploaded":
+                continue
+            return {
+                "hasUpdate": True,
+                "currentVersion": self._current_version,
+                "latestVersion": tag,
+                "downloadUrl": asset["browser_download_url"],
+                "assetSize": int(asset.get("size") or 0),
+                "releaseUrl": str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases"),
+                "notes": str(data.get("body") or ""),
+            }
+        # GitHub may publish the tag before the executable finishes uploading.
+        return None
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
@@ -199,6 +208,8 @@ class AppUpdater:
 
         if not latest or not latest.get("downloadUrl"):
             latest = self.check_for_update()
+            if latest is None:
+                return {"ok": False, "error": "暂时无法获取更新，请稍后重试"}
             if not latest.get("hasUpdate"):
                 return {"ok": False, "error": "当前已是最新版本"}
 
