@@ -576,6 +576,79 @@ function compare(a: ReturnType<typeof book>, b: ReturnType<typeof book>) {
   }
   // Verify caching & binary search efficiency: far fewer than 100 fetches across all 6 queries!
   assert.ok(fetchCount < 25, `Expected <25 revision fetches, got ${fetchCount}`);
+
+  // Blame for added row, added column, added sheet, and uncommitted new row
+  const makeMultiBuf = (rev: number | 'BASE') => {
+    const r = rev === 'BASE' ? 10 : rev;
+    const wb = XLSX.utils.book_new();
+    const header = r >= 6 ? ['枪支id', '名称', '新增列'] : ['枪支id', '名称'];
+    const field = r >= 6 ? ['id', 'name', 'extra_col'] : ['id', 'name'];
+    const rows: unknown[][] = [header, field, r >= 6 ? [1001, 'AK', 1] : [1001, 'AK']];
+    if (r >= 8) rows.push(r >= 6 ? [1002, 'M4', 2] : [1002, 'M4']); // row 1002 added at r8
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Main');
+    if (r >= 9) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['ID', 'Val'], ['1', 'X']]), 'NewSheet');
+    }
+    return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  };
+  const wcAddedWb = (() => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['枪支id', '名称', '新增列'],
+        ['id', 'name', 'extra_col'],
+        [1001, 'AK', 1],
+        [1002, 'M4', 99], // edited later, still added at r8!
+        [1003, 'MP5', 3], // locally added uncommitted row!
+      ]),
+      'Main'
+    );
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['ID', 'Val'], ['1', 'X']]), 'NewSheet');
+    return parseExcelBuffer(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), 'add.xlsx');
+  })();
+  const revs10 = Array.from({ length: 10 }, (_, idx) => ({
+    revision: 10 - idx,
+    author: 'dev',
+    date: '2026-12-16T10:00:00Z',
+    message: `r${10 - idx}`,
+  }));
+  const addResolver = createSvnBlameResolver(
+    {
+      available: true,
+      filePath: 'C:\\wc\\add.xlsx',
+      baseRevision: 10,
+      lastChangedRevision: 10,
+      locallyModified: true,
+      limit: SVN_HISTORY_LIMIT,
+      revisions: revs10,
+    },
+    wcAddedWb,
+    async (rev) => ({ ok: true, buffer: makeMultiBuf(rev) })
+  );
+
+  const rRowAdded = await addResolver.resolve({ kind: 'row', sheetName: 'Main', rowId: '1002' });
+  assert.equal(rRowAdded.status, 'found');
+  if (rRowAdded.status === 'found') assert.equal(rRowAdded.commit.revision, 8);
+
+  const rRowLocal = await addResolver.resolve({ kind: 'row', sheetName: 'Main', rowId: '1003' });
+  assert.equal(rRowLocal.status, 'uncommitted');
+
+  const rColAdded = await addResolver.resolve({
+    kind: 'column',
+    sheetName: 'Main',
+    colKey: '新增列',
+    sourceColKey: '新增列',
+    isIdCol: false,
+    schemaRowId: 'id',
+    schemaFieldId: 'extra_col',
+  });
+  assert.equal(rColAdded.status, 'found');
+  if (rColAdded.status === 'found') assert.equal(rColAdded.commit.revision, 6);
+
+  const rSheetAdded = await addResolver.resolve({ kind: 'sheet', sheetName: 'NewSheet' });
+  assert.equal(rSheetAdded.status, 'found');
+  if (rSheetAdded.status === 'found') assert.equal(rSheetAdded.commit.revision, 9);
 }
 {
   // Export preserves original comment rich-text font/size and VML box color/size/anchor (no SheetJS green gradient).

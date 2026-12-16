@@ -171,7 +171,7 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
 
     const makeSvnTarget = useCallback(
       (
-        kind: SvnBlameTarget['kind'],
+        kind: 'cell' | 'cell-comment' | 'header-name' | 'header-comment' | 'column',
         col: ColumnMeta,
         side: CellChoice,
         rowId?: string
@@ -769,6 +769,20 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                             decision={colDecision}
                             source={colSource}
                             onDecide={(include) => onToggleColumnInclude(col.key, include)}
+                            suppressIncludeTitle={Boolean(
+                              colSource && svnResolvers?.[colSource]?.available
+                            )}
+                            onIncludeMouseEnter={
+                              colSource
+                                ? (el) =>
+                                    handleOptionHoverEnter(
+                                      colSource,
+                                      makeSvnTarget('column', col, colSource),
+                                      el
+                                    )
+                                : undefined
+                            }
+                            onIncludeMouseLeave={clearSvnHover}
                           />
                         )}
                       </div>
@@ -870,6 +884,20 @@ export const DiffTable = React.forwardRef<DiffTableHandle, DiffTableProps>(
                               decision={rowDecision}
                               source={rowSource}
                               onDecide={(include) => onToggleRowInclude(row.id, include)}
+                              suppressIncludeTitle={Boolean(
+                                rowSource && svnResolvers?.[rowSource]?.available
+                              )}
+                              onIncludeMouseEnter={
+                                rowSource
+                                  ? (el) =>
+                                      handleOptionHoverEnter(
+                                        rowSource,
+                                        { kind: 'row', sheetName, rowId: row.id },
+                                        el
+                                      )
+                                  : undefined
+                              }
+                              onIncludeMouseLeave={clearSvnHover}
                             />
                           )}
                           {idColumnMeta && hasIdCommentDiff && idCommentDiff && idCommentTargetId &&

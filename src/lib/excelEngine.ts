@@ -291,7 +291,10 @@ export type TargetSnapshotState =
   | { exists: true; kind: 'cell'; cell?: XLSX.CellObject }
   | { exists: true; kind: 'text'; text: string };
 
-function resolveHistoricalColKey(sheet: ParsedSheet, target: SvnBlameTarget): string | null {
+function resolveHistoricalColKey(
+  sheet: ParsedSheet,
+  target: Extract<SvnBlameTarget, { colKey: string }>
+): string | null {
   if (target.isIdCol) return ID_KEY;
   if (target.schemaRowId && target.schemaFieldId) {
     const schemaRow = sheet.rowById[target.schemaRowId];
@@ -316,8 +319,19 @@ export function readTargetSnapshot(
   target: SvnBlameTarget
 ): TargetSnapshotState {
   if (!sheet) return { exists: false };
+  if (target.kind === 'sheet') {
+    return { exists: true, kind: 'text', text: 'present' };
+  }
+  if (target.kind === 'row') {
+    return sheet.sourceRows.has(target.rowId)
+      ? { exists: true, kind: 'text', text: 'present' }
+      : { exists: false };
+  }
   const colKey = resolveHistoricalColKey(sheet, target);
   if (!colKey) return { exists: false };
+  if (target.kind === 'column') {
+    return { exists: true, kind: 'text', text: 'present' };
+  }
   if (!('rowId' in target)) {
     if (target.kind === 'header-name') {
       const idx = sheet.sourceColumns.get(colKey)! - sheet.sourceColumns.get(ID_KEY)!;

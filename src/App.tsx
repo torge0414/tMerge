@@ -16,6 +16,7 @@ import { DiffTable, type DiffTableHandle } from './components/DiffTable';
 import { InclusionButtons } from './components/Inclusion';
 import { SheetTabBar } from './components/SheetTabBar';
 import { ExportModal } from './components/ExportModal';
+import { SvnHoverTooltip, type SvnHoverState } from './components/SvnHoverTooltip';
 import { UpdateButton, UpdateProgressDialog } from './components/UpdateButton';
 import {
   createReviewIndex,
@@ -198,6 +199,51 @@ export default function App() {
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const updateCheckedRef = useRef(false);
+  const [sheetSvnHover, setSheetSvnHover] = useState<SvnHoverState | null>(null);
+  const sheetHoverTimerRef = useRef<number | null>(null);
+  const sheetHoverTokenRef = useRef(0);
+
+  const clearSheetSvnHover = useCallback(() => {
+    sheetHoverTokenRef.current += 1;
+    if (sheetHoverTimerRef.current !== null) {
+      window.clearTimeout(sheetHoverTimerRef.current);
+      sheetHoverTimerRef.current = null;
+    }
+    setSheetSvnHover(null);
+  }, []);
+
+  const handleSheetIncludeHoverEnter = useCallback(
+    (side: CellChoice, sheetName: string, el: HTMLElement) => {
+      const resolver = side === 'A' ? svnResolverA : svnResolverB;
+      if (!resolver || !resolver.available) return;
+      if (sheetHoverTimerRef.current !== null) {
+        window.clearTimeout(sheetHoverTimerRef.current);
+        sheetHoverTimerRef.current = null;
+      }
+      const token = ++sheetHoverTokenRef.current;
+      const target = { kind: 'sheet' as const, sheetName };
+      const cached = resolver.getCached(target);
+      const delay = cached ? 60 : 120;
+      sheetHoverTimerRef.current = window.setTimeout(() => {
+        sheetHoverTimerRef.current = null;
+        if (sheetHoverTokenRef.current !== token || !el.isConnected) return;
+        const rect = el.getBoundingClientRect();
+        const hit = resolver.getCached(target);
+        if (hit) {
+          setSheetSvnHover({ side, rect, loading: false, result: hit });
+          return;
+        }
+        setSheetSvnHover({ side, rect, loading: true });
+        void resolver.resolve(target).then((result) => {
+          if (sheetHoverTokenRef.current !== token || !el.isConnected) return;
+          setSheetSvnHover({ side, rect: el.getBoundingClientRect(), loading: false, result });
+        });
+      }, delay);
+    },
+    [svnResolverA, svnResolverB]
+  );
+
+  useEffect(() => clearSheetSvnHover, [clearSheetSvnHover]);
 
   const toggleTheme = useCallback(() => {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
@@ -463,10 +509,11 @@ export default function App() {
 
   // Gently pre-resolve top diff targets on the active sheet in the background so hover feels instant
   useEffect(() => {
-    if (!activeEntry || activeEntry.presence !== 'both') return;
+    clearSheetSvnHover();
+    if (!activeEntry) return;
     if (!svnResolverA && !svnResolverB) return;
 
-    const { sheetName, diff } = activeEntry;
+    const { sheetName, diff, presence } = activeEntry;
     const colByKey = new Map(diff.columns.map((c) => [c.key, c]));
     const queue: Array<{
       side: 'A' | 'B';
@@ -474,90 +521,116 @@ export default function App() {
       target: import('./types').SvnBlameTarget;
     }> = [];
 
-    const pushBoth = (
-      make: (side: 'A' | 'B') => import('./types').SvnBlameTarget
-    ) => {
-      if (svnResolverA?.available) {
-        queue.push({ side: 'A', resolver: svnResolverA, target: make('A') });
-      }
-      if (svnResolverB?.available) {
-        queue.push({ side: 'B', resolver: svnResolverB, target: make('B') });
+    const pushSide = (side: 'A' | 'B', target: import('./types').SvnBlameTarget) => {
+      const resolver = side === 'A' ? svnResolverA : svnResolverB;
+      if (resolver?.available) {
+        queue.push({ side, resolver, target });
       }
     };
 
-    if (diff.idHeaderDiff && diff.columns[0]) {
-      const idCol = diff.columns[0];
-      pushBoth((side) => ({
-        kind: 'header-name',
-        sheetName,
-        colKey: idCol.key,
-        sourceColKey: (side === 'A' ? idCol.sourceKeyA : idCol.sourceKeyB) ?? idCol.key,
-        isIdCol: true,
-        schemaRowId: diff.schemaRowId,
-        schemaFieldId: idCol.schemaFieldId,
-      }));
-    }
+    const pushBoth = (make: (side: 'A' | 'B') => import('./types').SvnBlameTarget) => {
+      pushSide('A', make('A'));
+      pushSide('B', make('B'));
+    };
 
-    for (const col of diff.columns) {
-      if (col.headerNameDiff) {
+    if (presence !== 'both') {
+      pushSide(presence === 'only-a' ? 'A' : 'B', { kind: 'sheet', sheetName });
+    } else {
+      if (diff.idHeaderDiff && diff.columns[0]) {
+        const idCol = diff.columns[0];
         pushBoth((side) => ({
           kind: 'header-name',
           sheetName,
-          colKey: col.key,
-          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
-          isIdCol: col.isIdCol,
+          colKey: idCol.key,
+          sourceColKey: (side === 'A' ? idCol.sourceKeyA : idCol.sourceKeyB) ?? idCol.key,
+          isIdCol: true,
           schemaRowId: diff.schemaRowId,
-          schemaFieldId: col.schemaFieldId,
+          schemaFieldId: idCol.schemaFieldId,
         }));
       }
-      if (col.headerCommentDiff.isDifferent) {
-        pushBoth((side) => ({
-          kind: 'header-comment',
-          sheetName,
-          colKey: col.key,
-          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
-          isIdCol: col.isIdCol,
-          schemaRowId: diff.schemaRowId,
-          schemaFieldId: col.schemaFieldId,
-        }));
-      }
-    }
 
-    const MAX_PREWARM_CELLS = 24;
-    let cellCount = 0;
-    for (const row of diff.rows) {
-      if (cellCount >= MAX_PREWARM_CELLS) break;
-      for (const colKey of row.diffColKeys) {
-        if (cellCount >= MAX_PREWARM_CELLS) break;
-        const col = colByKey.get(colKey);
-        if (!col) continue;
-        cellCount++;
-        pushBoth((side) => ({
-          kind: 'cell',
-          sheetName,
-          rowId: row.id,
-          colKey: col.key,
-          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
-          isIdCol: col.isIdCol,
-          schemaRowId: diff.schemaRowId,
-          schemaFieldId: col.schemaFieldId,
-        }));
+      for (const col of diff.columns) {
+        if (!col.isIdCol && col.source !== 'both') {
+          const side: 'A' | 'B' = col.source === 'only-a' ? 'A' : 'B';
+          pushSide(side, {
+            kind: 'column',
+            sheetName,
+            colKey: col.key,
+            sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+            isIdCol: false,
+            schemaRowId: diff.schemaRowId,
+            schemaFieldId: col.schemaFieldId,
+          });
+        }
+        if (col.headerNameDiff) {
+          pushBoth((side) => ({
+            kind: 'header-name',
+            sheetName,
+            colKey: col.key,
+            sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+            isIdCol: col.isIdCol,
+            schemaRowId: diff.schemaRowId,
+            schemaFieldId: col.schemaFieldId,
+          }));
+        }
+        if (col.headerCommentDiff.isDifferent) {
+          pushBoth((side) => ({
+            kind: 'header-comment',
+            sheetName,
+            colKey: col.key,
+            sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+            isIdCol: col.isIdCol,
+            schemaRowId: diff.schemaRowId,
+            schemaFieldId: col.schemaFieldId,
+          }));
+        }
       }
-      for (const colKey of row.commentDiffColKeys) {
-        if (cellCount >= MAX_PREWARM_CELLS) break;
-        const col = colByKey.get(colKey);
-        if (!col) continue;
-        cellCount++;
-        pushBoth((side) => ({
-          kind: 'cell-comment',
-          sheetName,
-          rowId: row.id,
-          colKey: col.key,
-          sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
-          isIdCol: col.isIdCol,
-          schemaRowId: diff.schemaRowId,
-          schemaFieldId: col.schemaFieldId,
-        }));
+
+      const MAX_PREWARM_ITEMS = 24;
+      let itemCount = 0;
+      for (const row of diff.rows) {
+        if (itemCount >= MAX_PREWARM_ITEMS) break;
+        if (row.status === 'only-a' || row.status === 'added-b') {
+          itemCount++;
+          pushSide(row.status === 'only-a' ? 'A' : 'B', {
+            kind: 'row',
+            sheetName,
+            rowId: row.id,
+          });
+          continue;
+        }
+        for (const colKey of row.diffColKeys) {
+          if (itemCount >= MAX_PREWARM_ITEMS) break;
+          const col = colByKey.get(colKey);
+          if (!col) continue;
+          itemCount++;
+          pushBoth((side) => ({
+            kind: 'cell',
+            sheetName,
+            rowId: row.id,
+            colKey: col.key,
+            sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+            isIdCol: col.isIdCol,
+            schemaRowId: diff.schemaRowId,
+            schemaFieldId: col.schemaFieldId,
+          }));
+        }
+        for (const colKey of row.commentDiffColKeys) {
+          if (itemCount >= MAX_PREWARM_ITEMS) break;
+          const col = colByKey.get(colKey);
+          if (!col) continue;
+          itemCount++;
+          pushBoth((side) => ({
+            kind: 'cell-comment',
+            sheetName,
+            rowId: row.id,
+            colKey: col.key,
+            sourceColKey: (side === 'A' ? col.sourceKeyA : col.sourceKeyB) ?? col.key,
+            isIdCol: col.isIdCol,
+            schemaRowId: diff.schemaRowId,
+            schemaFieldId: col.schemaFieldId,
+          }));
+        }
       }
     }
 
@@ -587,7 +660,7 @@ export default function App() {
     return () => {
       canceled = true;
     };
-  }, [activeEntry, svnResolverA, svnResolverB]);
+  }, [activeEntry, svnResolverA, svnResolverB, clearSheetSvnHover]);
   const activeDecisions =
     (activeSheetKey && wbDecisions.bySheet[activeSheetKey]) || EMPTY_SHEET_DECISIONS;
   const activeSheetDecision: SheetDecision = activeSheetKey
@@ -1367,6 +1440,17 @@ export default function App() {
                   onDecide={(include) =>
                     handleSetSheetDecision(activeEntry.sheetName, include ? 'include' : 'exclude')
                   }
+                  suppressIncludeTitle={Boolean(
+                    (activeEntry.presence === 'only-a' ? svnResolverA : svnResolverB)?.available
+                  )}
+                  onIncludeMouseEnter={(el) =>
+                    handleSheetIncludeHoverEnter(
+                      activeEntry.presence === 'only-a' ? 'A' : 'B',
+                      activeEntry.sheetName,
+                      el
+                    )
+                  }
+                  onIncludeMouseLeave={clearSheetSvnHover}
                 />
               </div>
             )}
@@ -1527,6 +1611,8 @@ export default function App() {
           onConfirmExport={handleConfirmExport}
         />
       )}
+
+      <SvnHoverTooltip hover={sheetSvnHover} />
 
       <UpdateProgressDialog
         open={updateDialogOpen}

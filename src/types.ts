@@ -179,13 +179,22 @@ export type SvnBlameTarget =
       schemaFieldId?: string;
     }
   | {
-      kind: 'header-name' | 'header-comment';
+      kind: 'header-name' | 'header-comment' | 'column';
       sheetName: string;
       colKey: string;
       sourceColKey: string;
       isIdCol: boolean;
       schemaRowId?: string;
       schemaFieldId?: string;
+    }
+  | {
+      kind: 'row';
+      sheetName: string;
+      rowId: string;
+    }
+  | {
+      kind: 'sheet';
+      sheetName: string;
     };
 
 export type SvnBlameResult =

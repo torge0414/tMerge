@@ -8,9 +8,20 @@ interface InclusionButtonsProps {
   onDecide: (include: boolean) => void;
   subject: string;
   source?: 'A' | 'B';
+  onIncludeMouseEnter?: (el: HTMLElement) => void;
+  onIncludeMouseLeave?: () => void;
+  suppressIncludeTitle?: boolean;
 }
 
-export function InclusionButtons({ decision, onDecide, subject, source }: InclusionButtonsProps) {
+export function InclusionButtons({
+  decision,
+  onDecide,
+  subject,
+  source,
+  onIncludeMouseEnter,
+  onIncludeMouseLeave,
+  suppressIncludeTitle = false,
+}: InclusionButtonsProps) {
   return (
     <div
       role="group"
@@ -34,8 +45,14 @@ export function InclusionButtons({ decision, onDecide, subject, source }: Inclus
             data-inclusion={include ? 'include' : 'exclude'}
             aria-label={action}
             aria-pressed={decision === include}
-            title={action + subject}
+            title={include && suppressIncludeTitle ? undefined : action + subject}
             onClick={() => onDecide(include)}
+            onMouseEnter={
+              include && onIncludeMouseEnter
+                ? (e) => onIncludeMouseEnter(e.currentTarget)
+                : undefined
+            }
+            onMouseLeave={include && onIncludeMouseLeave ? onIncludeMouseLeave : undefined}
           >
             <Icon aria-hidden="true" className="size-4.5" strokeWidth={2.5} />
           </Button>

@@ -47,6 +47,12 @@ export function makeSvnTargetCacheKey(target: SvnBlameTarget): string {
   if (target.kind === 'cell' || target.kind === 'cell-comment') {
     return JSON.stringify([target.kind, target.sheetName, target.rowId, target.colKey]);
   }
+  if (target.kind === 'row') {
+    return JSON.stringify([target.kind, target.sheetName, target.rowId]);
+  }
+  if (target.kind === 'sheet') {
+    return JSON.stringify([target.kind, target.sheetName]);
+  }
   return JSON.stringify([target.kind, target.sheetName, target.colKey]);
 }
 
